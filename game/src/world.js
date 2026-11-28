@@ -1,308 +1,379 @@
-// DINNER BELL DASH — side-view ground runner. The turkey auto-runs right
-// along a bright farmyard; the player jumps (Space / ↑ / click) over fences
-// and oven pits and ducks (↓ / S) under swinging carving knives while the
-// farmer closes in from behind. The one named mechanic is GOBBLE BURST: hold
-// Shift (or double-tap Space) to burst — the farmer is shoved back ~40 px,
-// one fence ahead is smashed, and stamina drains until corn refills it.
-// 3 acts, 900 m to the Forest Gate, 3 lives, gravy-boat shield.
-// No browser in here: pure state + fixed-step logic, driven by Node tests too.
+// The runner itself: no browser in here, only numbers. A world is a seed
+// plus a state; step() moves it one tick. The turkey holds a fixed screen
+// slot while the farmyard scrolls left under it, the farmer closes in from
+// behind, and fences, oven pits, carving knives, corn and gravy boats roll
+// by. Distance is the run's life: reach 900 m and the turkey escapes.
 import {
-  ACTS, BURST_CORN_REFILL, BURST_DRAIN_PER_S, BURST_MIN_START, BURST_PUSH_PX,
-  BURST_REGEN_PER_S, BURST_SMASH_RANGE_PX, BURST_SPEED_MULT, LIVES, PX_PER_M,
-  STEP, TOTAL_DISTANCE_M, VIEW_H, VIEW_W, actAt,
+  ACT_EDGES_M,
+  ACT_SCROLL,
+  BURST_DRAIN_PER_S,
+  BURST_SHOVE_PX,
+  BURST_SMASH_REACH_PX,
+  BURST_SPEED_MULT,
+  CORN_SCORE,
+  CORN_SHOVE_PX,
+  CORN_STAMINA,
+  FARMER_CLOSE_PER_S,
+  FARMER_START_GAP,
+  FENCE_H,
+  FENCE_HALF_HIT,
+  FENCE_W,
+  GRAVITY,
+  GROUND_Y,
+  HIT_GAP_COST,
+  INVULN_SECONDS,
+  JUMP_SPEED,
+  KNIFE_BAND_BOTTOM,
+  KNIFE_BAND_TOP,
+  KNIFE_HALF_HIT,
+  LIVES_START,
+  OVEN_HALF_HIT,
+  OVEN_W,
+  PX_PER_METER,
+  STAMINA_MAX,
+  STAMINA_MIN_BURST,
+  STAMINA_REGEN_PER_S,
+  STEP,
+  TOTAL_DISTANCE_M,
+  TURKEY_DUCK_H,
+  TURKEY_HIT_W,
+  TURKEY_HOME_X,
+  TURKEY_STAND_H,
 } from './config.js';
-import { createRandom } from './random.js';
+import { makeRng } from './random.js';
 
-export const EVENT_HIT = 1;
+export { GROUND_Y } from './config.js';
+
+// Event flags returned by step(): what happened on this tick.
+export const EVENT_BURST = 1;
 export const EVENT_CORN = 2;
-export const EVENT_SHIELD = 4;
+export const EVENT_HIT = 4;
 export const EVENT_OVER = 8;
-export const EVENT_ACT = 16;
-export const EVENT_BURST = 32;
 
-export const TURKEY_X = 560;
-export const GROUND_Y = 610;
-export const TURKEY_SCALE = 2.3; // hero turkey ~190 px tall
-export const FARMER_SCALE = 1.35; // farmer ~200 px tall
-const RUN_SPEED = 220; // px/s world scroll — fast enough that one 1.0 s jump (220 px) clears an oven pit with margin
-const GRAVITY = 2600;
-const JUMP_VEL = -1300; // air time 1.0 s, ~220 px of travel — clears fences and pits
-const TURKEY_W = 84; // forgiving hitbox: the drawn bird is wider than its body core
-const TURKEY_H = 150;
-const INVULN_TIME = 1.2;
+// How far ahead of the camera the yard is built, and where the first
+// obstacle may appear (the player gets a calm opening stretch).
+const BUILD_AHEAD_PX = 1500;
+const FIRST_SPAWN_WX = 900;
+// How much empty yard follows each spawned pattern.
+const GAP_AFTER_PATTERN_MIN = 300;
+const GAP_AFTER_PATTERN_SPREAD = 160;
 
-function aabb(ax, ay, aw, ah, bx, by, bw, bh) {
-  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
-}
-
-export function createWorld(rngSeed = 1) {
-  let rng = createRandom(rngSeed);
-  const state = {
-    variant: 'C',
+function freshState(seed) {
+  return {
+    seed,
+    time: 0,
     distanceM: 0,
+    cameraX: 0,
     score: 0,
     cornPoints: 0,
-    lives: LIVES,
+    lives: LIVES_START,
+    stamina: STAMINA_MAX,
+    farmerGap: FARMER_START_GAP,
     shield: false,
-    farmerGap: 280,
-    act: 0,
-    time: 0,
-    stamina: 100,
     burst: false,
-    turkey: { x: TURKEY_X, y: GROUND_Y - TURKEY_H, vy: 0, grounded: true, ducking: false },
-    farmer: { x: TURKEY_X - 280, y: GROUND_Y - 40 },
-    fences: [],
-    knives: [],
-    ovens: [],
-    corns: [],
-    gravy: [],
-    decor: [],
     invuln: 0,
     over: false,
     escaped: false,
     cause: '',
-    cameraX: 0,
-    obstacleTimer: 1.4,
-    cornTimer: 0.6,
-    gravyTimer: 10,
-    phase: 0,
-    flash: 0,
+    act: 0,
+    speed: ACT_SCROLL[0],
+    hitFlash: 0,
+    nextSpawnX: FIRST_SPAWN_WX,
+    turkey: {
+      x: TURKEY_HOME_X,
+      feet: 0,
+      vy: 0,
+      grounded: true,
+      ducking: false,
+    },
+    fences: [],
+    ovens: [],
+    knives: [],
+    corns: [],
+    gravies: [],
   };
+}
 
-  function spawnObstacle() {
-    const act = ACTS[state.act];
-    const roll = rng.next();
-    const wx = state.cameraX + VIEW_W + 100;
-    if (roll < 0.42) {
-      // Fence: visual 80 px wide, hitbox 44 px (the posts) so a jump clears it.
-      state.fences.push({ wx, w: 80, h: 64, hw: 22, passed: false });
-    } else if (roll < 0.72) {
-      // A swinging knife at head height: duck under it (or jump clean over the arc).
-      state.knives.push({ wx, y: GROUND_Y - 150, vy: 0, vx: -act.knifeSpeed * 0.7, angle: -0.4, spin: 0, kind: 'swing', baseY: GROUND_Y - 150 });
-    } else {
-      // An oven pit: a narrow hot gap in the ground, jump it (hitbox narrower than the glow).
-      state.ovens.push({ wx, w: 110, h: 70, hw: 26, passed: false });
-    }
-    if (state.act >= 1 && rng.next() < 0.5) {
-      state.fences.push({ wx: wx + rng.range(260, 360), w: 80, h: 64, hw: 22, passed: false });
-    }
-  }
-
-  function spawnCornArc() {
-    const wx = state.cameraX + VIEW_W + 80;
-    const baseY = GROUND_Y - 280;
-    for (let i = 0; i < 4; i += 1) {
-      state.corns.push({ wx: wx + i * 48, y: baseY - Math.sin((i / 3) * Math.PI) * 40, taken: false });
-    }
-  }
+export function createWorld(seed) {
+  let rng = makeRng(seed);
+  const state = freshState(seed);
 
   function reset() {
-    rng = createRandom(rngSeed);
-    state.distanceM = 0;
-    state.score = 0;
-    state.cornPoints = 0;
-    state.lives = LIVES;
-    state.shield = false;
-    state.farmerGap = 280;
-    state.act = 0;
-    state.time = 0;
-    state.stamina = 100;
-    state.burst = false;
-    state.turkey.x = TURKEY_X;
-    state.turkey.y = GROUND_Y - TURKEY_H;
-    state.turkey.vy = 0;
-    state.turkey.grounded = true;
-    state.turkey.ducking = false;
-    state.farmer.x = TURKEY_X - 280;
-    state.farmer.y = GROUND_Y - 40;
-    state.fences = [];
-    state.knives = [];
-    state.ovens = [];
-    state.corns = [];
-    state.gravy = [];
-    state.decor = [];
-    state.invuln = 0;
-    state.over = false;
-    state.escaped = false;
-    state.cause = '';
-    state.cameraX = 0;
-    state.obstacleTimer = 1.4;
-    state.cornTimer = 0.6;
-    state.gravyTimer = 10;
-    state.phase = 0;
-    state.flash = 0;
-    for (let i = 0; i < 40; i += 1) {
-      state.decor.push({ wx: i * 340 + rng.range(0, 200), y: rng.range(60, VIEW_H - 40), kind: rng.pick(['fence', 'stalk', 'hay', 'tree']) });
-    }
-    spawnObstacle();
-    spawnCornArc();
-  }
-
-  function applyHit(kind) {
-    if (state.invuln > 0 || state.over) return 0;
-    if (state.shield) {
-      state.shield = false;
-      state.invuln = INVULN_TIME;
-      state.flash = 0.4;
-      return EVENT_SHIELD;
-    }
-    state.lives -= 1;
-    state.invuln = INVULN_TIME;
-    state.flash = 0.5;
-    state.farmerGap -= 55;
-    if (state.lives <= 0) {
-      state.over = true;
-      state.escaped = false;
-      state.cause = kind === 'oven' ? 'roasted' : kind === 'fence' ? 'tripped' : 'carved';
-      return EVENT_HIT | EVENT_OVER;
-    }
-    return EVENT_HIT;
-  }
-
-  /** Advance one fixed step. `input` = { jump: bool (edge), duck: bool (held), burst: bool (held) }. */
-  function step(dt, input, attract = false) {
-    if (state.over) return 0;
-    state.time += dt;
-    state.phase += dt * 11;
-    if (state.invuln > 0) state.invuln -= dt;
-    if (state.flash > 0) state.flash -= dt;
-    const act = ACTS[state.act];
-    const t = state.turkey;
-
-    // GOBBLE BURST: while held and stamina remains, run ~2x fast, drain
-    // stamina; on activation shove the farmer back and smash one fence ahead.
-    const wantBurst = attract ? false : (input?.burst ?? false);
-    const wasBurst = state.burst;
-    state.burst = wantBurst && (state.stamina > 0 || wasBurst) && state.stamina > 0;
-    let events = 0;
-    if (state.burst && !wasBurst) {
-      if (state.stamina < BURST_MIN_START) {
-        state.burst = false;
+    rng = makeRng(seed);
+    const clean = freshState(seed);
+    for (const key of Object.keys(clean)) {
+      if (key === 'turkey') {
+        Object.assign(state.turkey, clean.turkey);
+      } else if (Array.isArray(clean[key])) {
+        state[key].length = 0;
       } else {
-        state.farmerGap = Math.min(340, state.farmerGap + BURST_PUSH_PX);
-        // Smash the nearest fence ahead, inside smash range.
-        let nearest = null;
-        for (const f of state.fences) {
-          const fx = f.wx - state.cameraX;
-          if (fx > t.x && fx < t.x + BURST_SMASH_RANGE_PX && (nearest === null || f.wx < nearest.wx)) nearest = f;
-        }
-        if (nearest) state.fences = state.fences.filter((f) => f !== nearest);
-        events |= EVENT_BURST;
+        state[key] = clean[key];
       }
     }
-    if (state.burst) {
+  }
+
+  // -- spawning ------------------------------------------------------------
+  // Every pattern is laid out at world-x `x` and returns the world-x where
+  // the next pattern may start (its own end plus a breather gap).
+  function spawnCornArc(x, baseY) {
+    state.corns.push(
+      { wx: x + 6, y: baseY - 132, taken: false },
+      { wx: x + 40, y: baseY - 172, taken: false },
+      { wx: x + 74, y: baseY - 132, taken: false },
+    );
+  }
+
+  function spawnCornLine(x) {
+    for (let i = 0; i < 5; i += 1) {
+      state.corns.push({ wx: x + i * 46, y: GROUND_Y - 28, taken: false });
+    }
+  }
+
+  function spawnPattern(x) {
+    const act = state.act;
+    const roll = rng.next();
+    let endX = x;
+    if (roll < 0.1) {
+      spawnCornLine(x);
+      endX = x + 5 * 46;
+    } else if (roll < 0.16 && act > 0) {
+      state.gravies.push({ wx: x, y: GROUND_Y - 34 });
+      endX = x + 40;
+    } else if (roll < 0.34) {
+      state.fences.push({ wx: x, w: FENCE_W, h: FENCE_H, hw: FENCE_HALF_HIT, passed: false });
+      if (rng.chance(0.6)) spawnCornArc(x, GROUND_Y);
+      endX = x + FENCE_W;
+    } else if (roll < 0.5) {
+      state.ovens.push({ wx: x, w: OVEN_W, h: 70, hw: OVEN_HALF_HIT, passed: false });
+      if (rng.chance(0.6)) spawnCornArc(x + 14, GROUND_Y);
+      endX = x + OVEN_W;
+    } else if (roll < 0.66) {
+      state.knives.push({ wx: x, phase: rng.range(0, Math.PI * 2), passed: false });
+      if (rng.chance(0.5)) state.corns.push({ wx: x - 90, y: GROUND_Y - 28, taken: false });
+      endX = x + 40;
+    } else if (roll < 0.8) {
+      // Two fences with one hop's landing between them.
+      state.fences.push({ wx: x, w: FENCE_W, h: FENCE_H, hw: FENCE_HALF_HIT, passed: false });
+      state.fences.push({ wx: x + 260, w: FENCE_W, h: FENCE_H, hw: FENCE_HALF_HIT, passed: false });
+      if (rng.chance(0.5)) spawnCornArc(x + 260, GROUND_Y);
+      endX = x + 260 + FENCE_W;
+    } else {
+      // Fence first, then a knife once the turkey has landed: hop, then duck.
+      state.fences.push({ wx: x, w: FENCE_W, h: FENCE_H, hw: FENCE_HALF_HIT, passed: false });
+      state.knives.push({ wx: x + 320, phase: rng.range(0, Math.PI * 2), passed: false });
+      endX = x + 320 + 40;
+    }
+    const breather = GAP_AFTER_PATTERN_MIN + rng.range(0, GAP_AFTER_PATTERN_SPREAD) - act * 20;
+    return endX + Math.max(240, breather);
+  }
+
+  function buildAhead() {
+    while (state.nextSpawnX < state.cameraX + BUILD_AHEAD_PX) {
+      state.nextSpawnX = spawnPattern(state.nextSpawnX);
+    }
+  }
+
+  // -- ending --------------------------------------------------------------
+  function endRun(cause) {
+    state.over = true;
+    state.escaped = cause === 'escaped';
+    state.cause = cause;
+    state.burst = false;
+  }
+
+  // -- hits ----------------------------------------------------------------
+  // A hit costs a life and pulls the farmer closer; a gravy shield eats
+  // the hit instead. Either way the turkey gets a short breather.
+  function takeHit(cause) {
+    if (state.shield) {
+      state.shield = false;
+      state.invuln = INVULN_SECONDS;
+      state.hitFlash = 0.5;
+      return;
+    }
+    state.lives -= 1;
+    state.farmerGap -= HIT_GAP_COST;
+    state.invuln = INVULN_SECONDS;
+    state.hitFlash = 1;
+    if (state.lives <= 0) endRun(cause);
+  }
+
+  // Horizontal overlap between the turkey's hitbox and a hazard's hitbox,
+  // both measured in screen pixels (world-x minus camera-x).
+  function overlaps(hazardLeft, hazardRight) {
+    const left = state.turkey.x;
+    const right = state.turkey.x + TURKEY_HIT_W;
+    return hazardLeft < right && hazardRight > left;
+  }
+
+  function step(dt, input, _silent) {
+    if (state.over) return EVENT_OVER;
+    const t = state.turkey;
+    let events = 0;
+    state.time += dt;
+
+    // Which act are we in? The yard gets faster as the gate nears.
+    state.act = state.distanceM >= ACT_EDGES_M[1] ? 2 : state.distanceM >= ACT_EDGES_M[0] ? 1 : 0;
+
+    // GOBBLE BURST: hold to surge. Firing it shoves the farmer back and
+    // smashes the nearest fence ahead; it only fires above the minimum.
+    const wantBurst = Boolean(input && input.burst);
+    if (wantBurst && state.stamina >= STAMINA_MIN_BURST) {
+      if (!state.burst) {
+        state.farmerGap += BURST_SHOVE_PX;
+        let nearest = null;
+        for (const fence of state.fences) {
+          const ahead = fence.wx - state.cameraX - t.x;
+          if (ahead > 0 && ahead <= BURST_SMASH_REACH_PX && (nearest === null || ahead < nearest.ahead)) {
+            nearest = { fence, ahead };
+          }
+        }
+        if (nearest) {
+          const at = state.fences.indexOf(nearest.fence);
+          if (at !== -1) state.fences.splice(at, 1);
+        }
+        events |= EVENT_BURST;
+      }
+      state.burst = true;
       state.stamina = Math.max(0, state.stamina - BURST_DRAIN_PER_S * dt);
       if (state.stamina <= 0) state.burst = false;
-    } else if (!wantBurst) {
-      state.stamina = Math.min(100, state.stamina + BURST_REGEN_PER_S * dt);
+    } else {
+      state.burst = false;
+      state.stamina = Math.min(STAMINA_MAX, state.stamina + STAMINA_REGEN_PER_S * dt);
     }
 
-    // Jump / duck. Attract mode hops on its own so the title screen stays alive.
-    const wantJump = attract ? (state.time % 2.2 < 0.06 && t.grounded) : (input?.jump ?? false);
-    const ducking = attract ? false : (input?.duck ?? false);
-    if (wantJump && t.grounded) {
-      t.vy = JUMP_VEL;
+    // Scroll the yard; distance follows from the camera.
+    state.speed = ACT_SCROLL[state.act] * (state.burst ? BURST_SPEED_MULT : 1);
+    state.cameraX += state.speed * dt;
+    state.distanceM = state.cameraX / PX_PER_METER;
+
+    // The turkey's vertical motion: a hop, then gravity, then the ground.
+    t.ducking = Boolean(input && input.duck) && t.grounded;
+    if (input && input.jump && t.grounded && !t.ducking) {
+      t.vy = JUMP_SPEED;
       t.grounded = false;
     }
-    t.ducking = ducking && t.grounded;
-    t.vy += GRAVITY * dt;
-    t.y += t.vy * dt;
-    if (t.y >= GROUND_Y - TURKEY_H) {
-      t.y = GROUND_Y - TURKEY_H;
-      t.vy = 0;
-      t.grounded = true;
+    if (!t.grounded) {
+      t.vy -= GRAVITY * dt;
+      t.feet += t.vy * dt;
+      if (t.feet <= 0) {
+        t.feet = 0;
+        t.vy = 0;
+        t.grounded = true;
+      }
     }
 
-    const scroll = RUN_SPEED * (state.burst ? BURST_SPEED_MULT : 1) * dt;
-    state.cameraX += scroll;
-    state.distanceM += scroll / PX_PER_M;
-    state.score = Math.floor(state.distanceM) + state.cornPoints;
-    const newAct = actAt(state.distanceM);
-    if (newAct !== state.act) { state.act = newAct; events |= EVENT_ACT; }
+    buildAhead();
 
-    state.farmerGap -= act.farmerSpeed * 0.7 * dt;
-    state.farmerGap = Math.min(340, state.farmerGap);
-    state.farmer.x = state.turkey.x - state.farmerGap;
-    state.farmer.y = GROUND_Y - 40 + Math.sin(state.time * 9) * 3;
+    // The farmer gains while the turkey dawdles.
+    state.farmerGap -= FARMER_CLOSE_PER_S * dt;
     if (state.farmerGap <= 0) {
-      state.over = true;
-      state.escaped = false;
-      state.cause = 'caught';
+      endRun('caught');
       return events | EVENT_OVER;
     }
 
-    state.obstacleTimer -= dt;
-    if (state.obstacleTimer <= 0) { spawnObstacle(); state.obstacleTimer = rng.range(act.spawnMin, act.spawnMax); }
-    state.cornTimer -= dt;
-    if (state.cornTimer <= 0) { spawnCornArc(); state.cornTimer = rng.range(2.2, 3.4); }
-    state.gravyTimer -= dt;
-    if (state.gravyTimer <= 0) {
-      state.gravy.push({ wx: state.cameraX + VIEW_W + 100, y: GROUND_Y - 260, taken: false });
-      state.gravyTimer = rng.range(16, 22);
-    }
+    // Turkey's box, for the hazard checks below.
+    const turkeyTop = GROUND_Y - t.feet - (t.ducking ? TURKEY_DUCK_H : TURKEY_STAND_H);
+    const turkeyBottom = GROUND_Y - t.feet;
 
-    // Turkey hitbox: ducking drops the height to 45% (knives swing over the head).
-    const th = t.ducking ? TURKEY_H * 0.45 : TURKEY_H;
-    const tx = t.x - TURKEY_W / 2;
-    const ty = t.y + (TURKEY_H - th);
+    if (state.invuln > 0) state.invuln -= dt;
+    if (state.hitFlash > 0) state.hitFlash = Math.max(0, state.hitFlash - dt * 2);
 
-    for (const f of state.fences) {
-      const fx = f.wx - state.cameraX;
-      if (aabb(tx, ty, TURKEY_W, th, fx - f.hw, GROUND_Y - f.h, f.hw * 2, f.h)) events |= applyHit('fence');
-    }
-    state.fences = state.fences.filter((f) => f.wx > state.cameraX - 200);
-
-    for (const k of state.knives) {
-      k.wx += k.vx * dt;
-      k.y = k.baseY + Math.sin(state.time * 2.2 + k.wx * 0.005) * 20;
-      const kx = k.wx - state.cameraX;
-      if (aabb(tx, ty, TURKEY_W, th, kx - 50, k.y - 12, 100, 24)) events |= applyHit('knife');
-    }
-    state.knives = state.knives.filter((k) => k.wx > state.cameraX - 200);
-
-    for (const o of state.ovens) {
-      const ox = o.wx - state.cameraX;
-      // The oven is a pit: touching its hot mouth while on the ground burns.
-      if (t.grounded && aabb(tx, ty, TURKEY_W, th, ox - o.hw, GROUND_Y - o.h, o.hw * 2, o.h)) events |= applyHit('oven');
-    }
-    state.ovens = state.ovens.filter((o) => o.wx > state.cameraX - 200);
-
-    for (const c of state.corns) {
-      if (c.taken) continue;
-      const cx = c.wx - state.cameraX;
-      if (Math.abs(cx - t.x) < 56 && Math.abs(c.y - (t.y + TURKEY_H / 2)) < 60) {
-        c.taken = true;
-        state.cornPoints += 25;
-        state.score = Math.floor(state.distanceM) + state.cornPoints;
-        state.farmerGap = Math.min(340, state.farmerGap + 30);
-        state.stamina = Math.min(100, state.stamina + BURST_CORN_REFILL);
-        events |= EVENT_CORN;
+    // Fences: a low wooden wall. Clear it by being above its top.
+    if (state.invuln <= 0) {
+      for (const fence of state.fences) {
+        if (fence.passed) continue;
+        const left = fence.wx - state.cameraX + (FENCE_W / 2 - fence.hw);
+        const right = fence.wx - state.cameraX + (FENCE_W / 2 + fence.hw);
+        if (overlaps(left, right) && turkeyBottom > GROUND_Y - FENCE_H) {
+          fence.passed = true;
+          events |= EVENT_HIT;
+          takeHit('fence');
+          break;
+        }
       }
     }
-    state.corns = state.corns.filter((c) => !c.taken && c.wx > state.cameraX - 100);
-
-    for (const g of state.gravy) {
-      if (g.taken) continue;
-      const gx = g.wx - state.cameraX;
-      if (Math.abs(gx - t.x) < 60 && Math.abs(g.y - (t.y + TURKEY_H / 2)) < 64) {
-        g.taken = true;
-        state.shield = true;
-        events |= EVENT_SHIELD;
+    // Oven pits: a hole in the ground. Only the ground is dangerous.
+    if (state.invuln <= 0 && !state.over) {
+      for (const oven of state.ovens) {
+        if (oven.passed) continue;
+        const left = oven.wx - state.cameraX + (OVEN_W / 2 - oven.hw);
+        const right = oven.wx - state.cameraX + (OVEN_W / 2 + oven.hw);
+        if (overlaps(left, right) && t.feet < 10) {
+          oven.passed = true;
+          events |= EVENT_HIT;
+          takeHit('oven');
+          break;
+        }
       }
     }
-    state.gravy = state.gravy.filter((g) => !g.taken && g.wx > state.cameraX - 100);
+    // Carving knives: a swinging blade high up. Ducking (or hopping over
+    // the band) slips under it.
+    if (state.invuln <= 0 && !state.over) {
+      for (const knife of state.knives) {
+        if (knife.passed) continue;
+        const kx = knife.wx - state.cameraX;
+        const bandTop = GROUND_Y - KNIFE_BAND_TOP;
+        const bandBottom = GROUND_Y - KNIFE_BAND_BOTTOM;
+        if (overlaps(kx - KNIFE_HALF_HIT, kx + KNIFE_HALF_HIT)
+          && turkeyTop < bandBottom && turkeyBottom > bandTop) {
+          knife.passed = true;
+          events |= EVENT_HIT;
+          takeHit('knife');
+          break;
+        }
+      }
+    }
 
+    // Corn: score, stamina and a shove for the farmer.
+    if (!state.over) {
+      for (const corn of state.corns) {
+        if (corn.taken) continue;
+        const cx = corn.wx - state.cameraX;
+        if (cx > t.x - 26 && cx < t.x + TURKEY_HIT_W + 26
+          && corn.y > turkeyTop - 26 && corn.y < turkeyBottom + 26) {
+          corn.taken = true;
+          state.cornPoints += CORN_SCORE;
+          state.stamina = Math.min(STAMINA_MAX, state.stamina + CORN_STAMINA);
+          state.farmerGap += CORN_SHOVE_PX;
+          events |= EVENT_CORN;
+        }
+      }
+      // Gravy boats: a shield that eats one hit.
+      for (const gravy of state.gravies) {
+        const gx = gravy.wx - state.cameraX;
+        if (gx > t.x - 30 && gx < t.x + TURKEY_HIT_W + 30 && !state.shield) {
+          state.shield = true;
+          state.gravies.splice(state.gravies.indexOf(gravy), 1);
+          break;
+        }
+      }
+    }
+
+    // Sweep away whatever has scrolled off the left edge.
+    const cutoff = state.cameraX - 160;
+    for (const list of [state.fences, state.ovens, state.knives]) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].wx + (list[i].w ?? 60) < cutoff) list.splice(i, 1);
+      }
+    }
+    for (let i = state.corns.length - 1; i >= 0; i -= 1) {
+      if (state.corns[i].taken || state.corns[i].wx < cutoff) state.corns.splice(i, 1);
+    }
+    for (let i = state.gravies.length - 1; i >= 0; i -= 1) {
+      if (state.gravies[i].wx < cutoff) state.gravies.splice(i, 1);
+    }
+
+    state.score = Math.floor(state.distanceM) + state.cornPoints;
     if (state.distanceM >= TOTAL_DISTANCE_M) {
-      state.over = true;
-      state.escaped = true;
-      state.cause = 'escaped';
+      endRun('escaped');
       return events | EVENT_OVER;
     }
     return events;
   }
 
-  reset();
   return { state, reset, step };
 }
 
+// Re-exported for the step size the tests drive with.
 export { STEP };

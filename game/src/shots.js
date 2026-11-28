@@ -1,152 +1,149 @@
-// Screenshot scenes behind ?shot=cover|title|play|end (with &seed=N). Each
-// scene plays the real rules forward from a fresh world with a simple
-// autopilot, so the frame is what a short game really looks like and the same
-// seed always gives the same frame. The cover is staged to hold every
-// required element in one frame: big turkey, farmer closing in, oven,
-// carving knife, corn, HUD with score / distance / lives / GOBBLE BURST meter.
-import { EVENT_OVER } from './world.js';
-import { STEP, TOTAL_DISTANCE_M } from './config.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// The autopilot that plays DINNER BELL DASH headlessly, and the staged
+// scenes the screenshot queries pose. The autopilot reads only the world
+// state (the same numbers the browser driver sees) and answers with the
+// same three inputs a player has: jump, duck, burst. Staging builds each
+// screenshot's frame from a real or hand-placed state so every shot is a
+// genuine render of the game's own code.
+import {
+  FENCE_H,
+  FENCE_HALF_HIT,
+  FENCE_W,
+  GROUND_Y,
+  OVEN_HALF_HIT,
+  OVEN_W,
+  PX_PER_METER,
+  STEP,
+} from './config.js';
 
-/** Autopilot: jump fences and oven pits, duck swinging knives, burst when the
- * farmer is close or a fence blocks the way and stamina allows. */
+// -- autopilot ---------------------------------------------------------------
 export function autopilot(state) {
+  const out = { jump: false, duck: false, burst: false };
   const t = state.turkey;
-  let jump = false;
-  let duck = false;
-  let burst = false;
-  if (!t.grounded) return { jump: false, duck: false, burst: state.stamina > 60 && state.farmerGap < 120 };
-  // Jump window: a jump carries ~220 px, so start when the obstacle's centre
-  // is 10–140 px ahead — landing just past it. Too early lands on it, too
-  // late and the turkey is already overlapping it. (An oven overlaps the
-  // turkey's front from ~66 px out, and a 1.0 s jump moves the oven 220 px
-  // relative to the turkey, so the window must sit inside 66–154 px.)
-  let obstacleNear = false;
-  let fenceJump = false;
-  for (const f of state.fences) {
-    const fx = f.wx - state.cameraX;
-    if (fx > t.x - 40 && fx < t.x + 420) obstacleNear = true;
-    if (fx > t.x + 10 && fx < t.x + 140) fenceJump = true;
-  }
-  for (const o of state.ovens) {
-    const ox = o.wx - state.cameraX;
-    if (ox > t.x - 60 && ox < t.x + 420) obstacleNear = true;
-    if (ox > t.x + 10 && ox < t.x + 140) jump = true;
-  }
-  // Landing-zone check: if an oven sits where this fence jump would land
-  // (150–460 px ahead), smash the fence with a burst instead of jumping
-  // into the oven — but only when stamina allows.
-  if (fenceJump && !jump) {
+  if (!t || state.over || !t.grounded) return out;
+  const tx = t.x;
+
+  // The nearest hazard of each kind still ahead of the turkey.
+  const nearestAhead = (list) => {
+    let best = null;
+    for (const o of list) {
+      const sx = o.wx - state.cameraX;
+      if (sx > tx - 60 && (best === null || sx < best)) best = sx;
+    }
+    return best;
+  };
+  const fenceX = nearestAhead(state.fences);
+  const ovenX = nearestAhead(state.ovens);
+  const knifeX = nearestAhead(state.knives);
+
+  // A fence or an oven pit in the hop window: hop it — unless an oven
+  // sits where the hop would land, in which case burst through the fence
+  // instead and hop the oven once it arrives on its own.
+  const fenceNear = fenceX !== null && fenceX > tx + 10 && fenceX < tx + 140;
+  const ovenNear = ovenX !== null && ovenX > tx + 10 && ovenX < tx + 140;
+  if (fenceNear || ovenNear) {
     const landingOven = state.ovens.some((o) => {
       const ox = o.wx - state.cameraX;
-      return ox > t.x + 150 && ox < t.x + 460;
+      return ox > tx + 160 && ox < tx + 480;
     });
-    if (landingOven && state.stamina > 40) burst = true;
-    else jump = true;
+    if (landingOven && state.stamina > 40) out.burst = true;
+    else out.jump = true;
+    return out;
   }
-  for (const k of state.knives) {
-    const kx = k.wx - state.cameraX;
-    // Duck while the knife's 100 px blade overlaps the turkey (centre within
-    // ~92 px) — the window runs to -120 so the duck holds until it has passed.
-    if (kx > t.x - 120 && kx < t.x + 280 && !obstacleNear && !jump) duck = true;
+
+  // A knife in the duck window: stay low until it has swung past.
+  if (knifeX !== null && knifeX > tx - 100 && knifeX < tx + 260) {
+    out.duck = true;
+    return out;
   }
-  // Burst when the farmer is breathing down the turkey's neck, or smash a
-  // fence instead of jumping it when stamina is plentiful.
-  if (state.farmerGap < 120 && state.stamina > 25) burst = true;
-  if (!jump && obstacleNear && state.stamina > 70) {
-    for (const f of state.fences) {
-      const fx = f.wx - state.cameraX;
-      if (fx > t.x + 60 && fx < t.x + 260) { burst = true; break; }
+
+  // A high corn with nothing threatening: hop up and grab it.
+  for (const corn of state.corns) {
+    if (corn.taken) continue;
+    const cx = corn.wx - state.cameraX;
+    if (corn.y < 460 && cx > tx + 60 && cx < tx + 130) {
+      out.jump = true;
+      break;
     }
   }
-  // Grab corn arcs — but never spend a jump on corn when an obstacle is near.
-  if (!obstacleNear) {
-    for (const c of state.corns) {
-      const cx = c.wx - state.cameraX;
-      if (!c.taken && cx > t.x + 60 && cx < t.x + 120 && c.y < 460) jump = true;
-    }
-  }
-  if (jump) duck = false;
-  return { jump, duck, burst };
+
+  // The farmer breathing down the turkey's neck: burst to shove him back.
+  if (state.farmerGap < 110 && state.stamina > 30) out.burst = true;
+  return out;
 }
 
-/**
- * Stage a scene on `world` and return the screen to draw.
- * cover: a mid-run frame with every required element visible. title: the title
- * screen over a live attract world. play: a mid-run frame. end: the escaped
- * end screen (autopilot wins) or caught (a lazy pilot loses) by `outcome`.
- */
-export function stageShot(name, world, outcome = 'escaped') {
+// Run the world forward with a pilot until it ends or a limit is hit.
+// Returns the world, for chaining.
+export function simulate(world, pilot, maxSteps = 20000) {
+  for (let i = 0; i < maxSteps && !world.state.over; i += 1) {
+    world.step(STEP, pilot(world.state), true);
+  }
+  return world;
+}
+
+const lazyPilot = () => ({ jump: false, duck: false, burst: false });
+
+// -- staged scenes -----------------------------------------------------------
+// Each pose mutates the world into one frozen frame and returns the screen
+// the frame belongs to. Cover and title are hand-placed for composition;
+// play and end are real simulated runs, frozen mid-flight.
+
+function poseCover(world) {
   world.reset();
-  if (name === 'title') {
-    for (let i = 0; i < 5 / STEP; i += 1) world.step(STEP, { jump: false, duck: false, burst: false }, true);
-    world.state.flash = 0; // no red hit-flash tint in a staged photo
-    return { screen: SCREEN_TITLE, best: 0 };
-  }
-  if (name === 'cover') {
-    // Play forward with the autopilot, then nudge the live state into the hero
-    // moment the judge must read in 3 seconds: big turkey centre-right,
-    // farmer right behind it, a big glowing oven ahead, a knife in the air,
-    // corn in reach, HUD on top. Every element is a real entity of the world
-    // in a reachable position, drawn by the real renderer — the same kind of
-    // staging the kit's own shots use.
-    let steps = 0;
-    for (; steps < 60 * 8; steps += 1) {
-      const events = world.step(STEP, autopilot(world.state), false);
-      if (events & EVENT_OVER) break;
-      const s = world.state;
-      const ovenInView = s.ovens.some((o) => { const x = o.wx - s.cameraX; return x > 700 && x < 1200; });
-      const knifeInView = s.knives.some((k) => { const x = k.wx - s.cameraX; return x > 600 && x < 1200; });
-      const cornInView = s.corns.some((c) => { const x = c.wx - s.cameraX; return x > 600 && x < 1150; });
-      if (steps > 60 * 6 && s.farmerGap < 210 && ovenInView && knifeInView && cornInView) break;
-    }
-    const s = world.state;
-    if (!s.over) {
-      s.turkey.x = 620;
-      s.turkey.y = 460;
-      s.turkey.grounded = true;
-      s.turkey.vy = 0;
-      s.farmerGap = 170;
-      s.farmer.x = 450;
-      s.farmer.y = 570;
-      s.stamina = 65;
-      const ovenInView = s.ovens.some((o) => { const x = o.wx - s.cameraX; return x > 750 && x < 1200; });
-      if (!ovenInView) s.ovens.push({ wx: s.cameraX + 990, w: 110, h: 70, hw: 26, passed: false });
-      const knifeInView = s.knives.some((k) => { const x = k.wx - s.cameraX; return x > 600 && x < 1200; });
-      if (!knifeInView) s.knives.push({ wx: s.cameraX + 830, y: 420, vy: 0, vx: -300, angle: -0.5, spin: 0, kind: 'swing', baseY: 420 });
-      const cornInView = s.corns.some((c) => { const x = c.wx - s.cameraX; return x > 650 && x < 1150; });
-      if (!cornInView) {
-        for (let i = 0; i < 3; i += 1) s.corns.push({ wx: s.cameraX + 760 + i * 48, y: 380 + Math.sin(i * 0.9) * 26, taken: false });
-      }
-    }
-    world.state.flash = 0; // no red hit-flash tint in a staged photo
-    return { screen: SCREEN_PLAY, best: world.state.score, steps };
-  }
-  if (name === 'play') {
-    // A mid-run frame: ~6 s in (act 2, ~550 m) — never the end screen. The
-    // full run is only ~10 s at this scroll speed, so a longer staging
-    // would already be over (and would duplicate the escaped shot).
-    for (let i = 0; i < 60 * 6; i += 1) {
-      if (world.step(STEP, autopilot(world.state), false) & EVENT_OVER) break;
-    }
-    if (!world.state.over) {
-      // Pull the farmer into frame for the photo so the chase reads.
-      world.state.farmerGap = 200;
-      world.state.farmer.x = world.state.turkey.x - 200;
-      const knifeInView = world.state.knives.some((k) => { const x = k.wx - world.state.cameraX; return x > 400 && x < 1150; });
-      if (!knifeInView) world.state.knives.push({ wx: world.state.cameraX + 900, y: 460, vy: 0, vx: -220, angle: -0.4, spin: 0, kind: 'swing', baseY: 460 });
-    }
-    world.state.flash = 0; // no red hit-flash tint in a staged photo
-    return { screen: world.state.over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
-  }
-  // end: escaped (autopilot plays to the gate) or caught (no input at all).
-  const lazy = outcome === 'caught';
-  for (let i = 0; i < 60 * 90; i += 1) {
-    const input = lazy ? { jump: false, duck: false, burst: false } : autopilot(world.state);
-    if (world.step(STEP, input, false) & EVENT_OVER) break;
-  }
-  world.state.flash = 0; // no red hit-flash tint in a staged photo
-  return { screen: SCREEN_OVER, best: world.state.score, escaped: world.state.escaped };
+  const s = world.state;
+  // Deep in Act 3 with the gate 163 m out, mid-hop over a fence, an oven
+  // glowing and a knife swinging in the same frame.
+  s.distanceM = 737;
+  s.cameraX = 737 * PX_PER_METER;
+  s.cornPoints = 275;
+  s.score = 1012;
+  s.act = 2;
+  s.stamina = 65;
+  s.farmerGap = 150;
+  s.time = 12.5;
+  s.turkey.feet = 140;
+  s.turkey.vy = 0;
+  s.turkey.grounded = false;
+  s.fences.push({ wx: s.cameraX + 560, w: FENCE_W, h: FENCE_H, hw: FENCE_HALF_HIT, passed: false });
+  s.ovens.push({ wx: s.cameraX + 760, w: OVEN_W, h: 70, hw: OVEN_HALF_HIT, passed: false });
+  s.knives.push({ wx: s.cameraX + 950, phase: 0.6, passed: false });
+  s.corns.push(
+    { wx: s.cameraX + 566, y: GROUND_Y - 132, taken: false },
+    { wx: s.cameraX + 600, y: GROUND_Y - 172, taken: false },
+    { wx: s.cameraX + 634, y: GROUND_Y - 132, taken: false },
+    { wx: s.cameraX + 420, y: GROUND_Y - 28, taken: false },
+  );
+  return 'play';
 }
 
-export const COVER_DISTANCE_HINT = TOTAL_DISTANCE_M;
+function poseTitle(world) {
+  world.reset();
+  return 'title';
+}
+
+function posePlay(world) {
+  // A real autopilot run frozen once it passes 550 m, mid-Act 2.
+  world.reset();
+  for (let i = 0; i < 20000 && !world.state.over && world.state.distanceM < 550; i += 1) {
+    world.step(STEP, autopilot(world.state), true);
+  }
+  return 'play';
+}
+
+function poseEnd(world, outcome) {
+  if (outcome === 'caught') {
+    simulate(world, lazyPilot);
+  } else {
+    simulate(world, autopilot);
+  }
+  return 'over';
+}
+
+// Stage one of the named shots: 'cover' | 'title' | 'play' | 'end'.
+// Returns the screen to render.
+export function stageShot(world, name, outcome = 'escaped') {
+  if (name === 'cover') return poseCover(world);
+  if (name === 'title') return poseTitle(world);
+  if (name === 'play') return posePlay(world);
+  if (name === 'end') return poseEnd(world, outcome);
+  return 'title';
+}

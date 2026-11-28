@@ -1,70 +1,90 @@
-// Keyboard + mouse input for DINNER BELL DASH. Held keys duck (↓ / S) or
-// burst (Shift); one-shot presses (start/restart, jump, pause) are queued as
-// bit flags and taken once by the loop, so a press between frames is never
-// lost. Double-tapping Space also fires GOBBLE BURST (a short latch), for
-// players on keyboards without a handy Shift — and for touch, a second tap
-// within the same window does the same.
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_JUMP = 4;
+// Keyboard, mouse and touch controls for DINNER BELL DASH. One object
+// owns every key: it queues edge-triggered hops, holds ducks and bursts,
+// and reports pause/mute presses. The game loop polls it once per frame,
+// so a hop is never eaten by a slow frame and never fires twice.
+export function createControls(canvas) {
+  const held = new Set();
+  let hopQueued = false;
+  let lastHopAt = 0;
+  let burstPulseUntil = 0;
+  let pauseQueued = false;
+  let muteQueued = false;
+  let startQueued = false;
 
-const UP = new Set(['ArrowUp', 'KeyW']);
-const DOWN = new Set(['ArrowDown', 'KeyS']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-const BURST_WINDOW_MS = 350; // double-tap window for Space
-const BURST_LATCH_MS = 900; // how long a double-tap burst lasts
+  const HOP_KEYS = new Set(['Space', 'ArrowUp', 'KeyW']);
+  const DUCK_KEYS = new Set(['ArrowDown', 'KeyS']);
+  const BURST_KEYS = new Set(['ShiftLeft', 'ShiftRight']);
 
-export function createInput(target) {
-  let up = false;
-  let down = false;
-  let shift = false;
-  let actions = 0;
-  let lastSpaceAt = 0;
-  let burstLatchUntil = 0;
+  function queueHop(now) {
+    // A second hop within 300 ms is a double-tap: a GOBBLE BURST pulse.
+    if (now - lastHopAt < 300) burstPulseUntil = now + 450;
+    lastHopAt = now;
+    hopQueued = true;
+  }
 
-  window.addEventListener('keydown', (event) => {
-    if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') { shift = true; return; }
-    if (UP.has(event.code)) { up = true; if (!event.repeat) actions |= ACTION_JUMP; }
-    else if (DOWN.has(event.code)) down = true;
-    else if (CONFIRM.has(event.code)) {
-      // Space / Enter both confirms (start, restart) and jumps.
+  function onKeyDown(event) {
+    if (HOP_KEYS.has(event.code)) {
+      event.preventDefault();
       if (!event.repeat) {
-        actions |= ACTION_CONFIRM | ACTION_JUMP;
-        if (event.code === 'Space') {
-          const now = performance.now();
-          if (now - lastSpaceAt < BURST_WINDOW_MS) burstLatchUntil = now + BURST_LATCH_MS;
-          lastSpaceAt = now;
-        }
+        queueHop(performance.now());
+        startQueued = true;
       }
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') shift = false;
-    else if (UP.has(event.code)) up = false;
-    else if (DOWN.has(event.code)) down = false;
-  });
-  window.addEventListener('blur', () => {
-    up = false; down = false; shift = false; burstLatchUntil = 0;
-  });
-  target.addEventListener('pointerdown', (event) => {
-    const now = performance.now();
-    if (now - lastSpaceAt < BURST_WINDOW_MS) burstLatchUntil = now + BURST_LATCH_MS;
-    lastSpaceAt = now;
-    actions |= ACTION_CONFIRM | ACTION_JUMP;
-  });
+    } else if (DUCK_KEYS.has(event.code)) {
+      event.preventDefault();
+      held.add(event.code);
+    } else if (BURST_KEYS.has(event.code)) {
+      held.add(event.code);
+    } else if (event.code === 'KeyP') {
+      if (!event.repeat) pauseQueued = true;
+    } else if (event.code === 'KeyM') {
+      if (!event.repeat) muteQueued = true;
+    } else if (event.code === 'Enter') {
+      if (!event.repeat) startQueued = true;
+    }
+  }
 
-  return {
-    duckHeld() { return down; },
-    /** Shift held, or a double-tap Space / double-tap latch still running. */
-    burstHeld() { return shift || performance.now() < burstLatchUntil; },
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-  };
+  function onKeyUp(event) {
+    held.delete(event.code);
+  }
+
+  // A tap on the game is a hop; a tap while the game is not running is a
+  // start / restart. Touch taps behave the same as clicks.
+  function onPointerDown(event) {
+    event.preventDefault();
+    queueHop(performance.now());
+    startQueued = true;
+  }
+
+  function attach() {
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    canvas.addEventListener('pointerdown', onPointerDown);
+  }
+
+  function detach() {
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
+    canvas.removeEventListener('pointerdown', onPointerDown);
+  }
+
+  // Read the controls once per frame. Edge queues clear on read; held
+  // keys report their live state.
+  function poll() {
+    const now = performance.now();
+    const hop = hopQueued;
+    hopQueued = false;
+    const pause = pauseQueued;
+    pauseQueued = false;
+    const mute = muteQueued;
+    muteQueued = false;
+    const start = startQueued;
+    startQueued = false;
+    let duck = false;
+    for (const code of DUCK_KEYS) if (held.has(code)) duck = true;
+    let burst = now < burstPulseUntil;
+    for (const code of BURST_KEYS) if (held.has(code)) burst = true;
+    return { jump: hop, duck, burst, pause, mute, start };
+  }
+
+  return { attach, detach, poll };
 }

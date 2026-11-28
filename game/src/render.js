@@ -1,372 +1,250 @@
-// Everything the player sees: a bright daylight farmyard, a ~190 px turkey,
-// a ~200 px farmer right behind it, glowing ovens, glinting knives, corn, a
-// big thick HUD, title and end screens. One canvas, one coherent daylight
-// palette, all art from art.js. Screens: title / play / paused / over.
-import { ACTS, COLORS, FONT, TOTAL_DISTANCE_M, VIEW_H, VIEW_W } from './config.js';
+// One frame of DINNER BELL DASH: the bright yard, the chase, the HUD,
+// and the title / pause / end screens. The renderer only reads the world
+// state and the screen name; it never steps the world, so a staged shot
+// and a live frame go through the same code.
 import {
-  drawBarn, drawCorn, drawCornStalk, drawFarmer, drawFence, drawForestGate,
-  drawGravyBoat, drawHayBale, drawHeart, drawKnife, drawOven, drawTree, drawTurkey,
+  DAYLIGHT,
+  FARMER_START_GAP,
+  GROUND_Y,
+  PX_PER_METER,
+  TOTAL_DISTANCE_M,
+  VIEW_H,
+  VIEW_W,
+} from './config.js';
+import {
+  drawBarn,
+  drawCorn,
+  drawFarmer,
+  drawFence,
+  drawGate,
+  drawGravy,
+  drawKnife,
+  drawOven,
+  drawPine,
+  drawSky,
+  drawTurkey,
 } from './art.js';
-import { FARMER_SCALE, GROUND_Y, TURKEY_SCALE } from './world.js';
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
-
-function drawSky(ctx, state) {
-  const g = ctx.createLinearGradient(0, 0, 0, VIEW_H);
-  g.addColorStop(0, COLORS.skyTop);
-  g.addColorStop(0.55, COLORS.skyMid);
-  g.addColorStop(1, COLORS.skyLow);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  // Bright sun, top right, with a soft glow.
-  const sunX = 1060;
-  const sunY = 110;
-  const sun = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 150);
-  sun.addColorStop(0, COLORS.sunGlow);
-  sun.addColorStop(1, 'rgba(255,217,77,0)');
-  ctx.fillStyle = sun;
+function panel(ctx, x, y, w, h) {
+  ctx.fillStyle = DAYLIGHT.hudPanel;
   ctx.beginPath();
-  ctx.arc(sunX, sunY, 150, 0, Math.PI * 2);
+  ctx.roundRect(x, y, w, h, 12);
   ctx.fill();
-  ctx.fillStyle = COLORS.sunCore;
-  ctx.beginPath();
-  ctx.arc(sunX, sunY, 52, 0, Math.PI * 2);
-  ctx.fill();
-  // White clouds drifting slowly.
-  ctx.fillStyle = COLORS.cloud;
-  for (let i = 0; i < 5; i += 1) {
-    const cx = ((i * 320 - state.cameraX * 0.05) % (VIEW_W + 240) + VIEW_W + 240) % (VIEW_W + 240) - 120;
-    const cy = 60 + i * 46;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, 78, 20, 0, 0, Math.PI * 2);
-    ctx.ellipse(cx + 44, cy + 6, 52, 16, 0, 0, Math.PI * 2);
-    ctx.ellipse(cx - 48, cy + 8, 46, 14, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
 }
 
-function drawGround(ctx, state) {
-  // Rolling green hills on the horizon.
-  ctx.fillStyle = COLORS.hillFar;
-  ctx.beginPath();
-  ctx.moveTo(0, GROUND_Y);
-  for (let x = 0; x <= VIEW_W; x += 80) {
-    ctx.lineTo(x, GROUND_Y - 46 - Math.sin((x + state.cameraX * 0.1) * 0.006) * 22);
-  }
-  ctx.lineTo(VIEW_W, GROUND_Y);
-  ctx.closePath();
-  ctx.fill();
-  // Bright grass band, then the dirt track the turkey runs on.
-  ctx.fillStyle = COLORS.grass;
-  ctx.fillRect(0, GROUND_Y, VIEW_W, 26);
-  ctx.fillStyle = COLORS.grassDark;
-  ctx.fillRect(0, GROUND_Y, VIEW_W, 6);
-  ctx.fillStyle = COLORS.dirt;
-  ctx.fillRect(0, GROUND_Y + 26, VIEW_W, VIEW_H - GROUND_Y - 26);
-  // Dirt clods scrolling by.
-  ctx.fillStyle = 'rgba(0,0,0,0.14)';
-  for (let i = 0; i < 12; i += 1) {
-    const x = ((i * 211 - state.cameraX) % (VIEW_W + 120) + VIEW_W + 120) % (VIEW_W + 120) - 60;
-    ctx.beginPath();
-    ctx.ellipse(x, 668 + (i % 3) * 16, 22, 4, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-function drawBackdrop(ctx, state) {
-  // Barn in act 1, corn rows in act 2, pines in act 3 — parallax, slow.
-  if (state.act === 0) {
-    drawBarn(ctx, 1080 - (state.cameraX * 0.12) % 1500, GROUND_Y, 1);
-    drawBarn(ctx, 260 - (state.cameraX * 0.12) % 1500, GROUND_Y, 0.65);
-  } else if (state.act === 1) {
-    for (let i = 0; i < 9; i += 1) {
-      const x = ((i * 170 - state.cameraX * 0.3) % (VIEW_W + 200) + VIEW_W + 200) % (VIEW_W + 200) - 100;
-      drawCornStalk(ctx, x, GROUND_Y, 1.5, state.time * 1.2 + i);
-    }
-  } else {
-    for (let i = 0; i < 7; i += 1) {
-      const x = ((i * 220 - state.cameraX * 0.3) % (VIEW_W + 200) + VIEW_W + 200) % (VIEW_W + 200) - 100;
-      drawTree(ctx, x, GROUND_Y, 1.6);
-    }
-  }
-  // The Forest Gate glows on the horizon as the turkey nears it.
-  const remaining = TOTAL_DISTANCE_M - state.distanceM;
-  if (remaining < 160) {
-    const gateX = VIEW_W - 120 - remaining * 2;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0.25, 1 - remaining / 160);
-    drawForestGate(ctx, gateX, GROUND_Y, 0.9, state.time);
-    ctx.restore();
-  }
-}
-
-function drawDecor(ctx, state) {
-  for (const d of state.decor) {
-    const x = d.wx - state.cameraX;
-    if (x < -80 || x > VIEW_W + 80) continue;
-    if (d.kind === 'fence') drawFence(ctx, x, GROUND_Y, 0.9);
-    else if (d.kind === 'stalk') drawCornStalk(ctx, x, GROUND_Y, 0.9, state.time + d.wx);
-    else if (d.kind === 'tree') drawTree(ctx, x, GROUND_Y, 0.9);
-    else drawHayBale(ctx, x, GROUND_Y + 8, 0.9);
-  }
-}
-
-function drawHud(ctx, state) {
-  const remaining = Math.max(0, Math.ceil(TOTAL_DISTANCE_M - state.distanceM));
-  // Big white panel, dark text — thick and readable at thumbnail size.
-  ctx.fillStyle = COLORS.hudPanel;
-  ctx.beginPath();
-  ctx.roundRect(14, 12, 1252, 72, 12);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(28,43,18,0.25)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = COLORS.hudText;
-  ctx.textAlign = 'left';
+function bigText(ctx, text, x, y, size, color, align = 'center') {
+  ctx.fillStyle = color;
+  ctx.font = `bold ${size}px sans-serif`;
+  ctx.textAlign = align;
   ctx.textBaseline = 'middle';
-  ctx.font = `bold 32px ${FONT}`;
-  ctx.fillText(`SCORE ${state.score}`, 32, 48);
-  ctx.font = `bold 30px ${FONT}`;
-  ctx.fillStyle = remaining < 120 ? '#c0392b' : COLORS.hudText;
-  ctx.fillText(`FOREST ${remaining}m`, 330, 48);
-  // Lives: three big hearts.
-  ctx.fillStyle = COLORS.hudText;
-  ctx.font = `bold 22px ${FONT}`;
-  ctx.fillText('LIVES', 620, 48);
-  for (let i = 0; i < 3; i += 1) drawHeart(ctx, 700 + i * 40, 48, 1.1, i < state.lives);
-  if (state.shield) {
-    ctx.fillStyle = '#8a6d1a';
-    ctx.font = `bold 20px ${FONT}`;
-    ctx.fillText('GRAVY SHIELD', 830, 48);
+  ctx.fillText(text, x, y);
+}
+
+function drawGround(ctx, cameraX) {
+  ctx.fillStyle = DAYLIGHT.grass;
+  ctx.fillRect(0, GROUND_Y, VIEW_W, 26);
+  ctx.fillStyle = DAYLIGHT.dirt;
+  ctx.fillRect(0, GROUND_Y + 26, VIEW_W, VIEW_H - GROUND_Y - 26);
+  // Dirt speckles scrolling with the yard.
+  ctx.fillStyle = DAYLIGHT.dirtDark;
+  const offset = cameraX % 90;
+  for (let x = -offset; x < VIEW_W; x += 90) {
+    ctx.beginPath();
+    ctx.ellipse(x + 30, GROUND_Y + 62, 16, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(x + 64, GROUND_Y + 92, 11, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
-  // Act label, right side.
-  ctx.textAlign = 'right';
-  ctx.font = `bold 24px ${FONT}`;
-  ctx.fillStyle = COLORS.hudText;
-  ctx.fillText(ACTS[state.act].name, 1248, 38);
-  ctx.font = `16px ${FONT}`;
-  ctx.fillStyle = '#5a6b4a';
-  ctx.fillText(ACTS[state.act].tag, 1248, 64);
-  // GOBBLE BURST stamina meter, under the score.
-  ctx.fillStyle = COLORS.hudPanelDark;
-  ctx.beginPath();
-  ctx.roundRect(14, 92, 340, 26, 13);
-  ctx.fill();
-  ctx.fillStyle = state.burst ? '#ffd94d' : COLORS.burst;
-  ctx.beginPath();
-  ctx.roundRect(16, 94, 336 * (state.stamina / 100), 22, 11);
-  ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.font = `bold 15px ${FONT}`;
-  ctx.textAlign = 'left';
-  ctx.fillText(state.burst ? 'GOBBLE BURST!' : 'GOBBLE BURST · SHIFT', 24, 105);
-  ctx.textAlign = 'right';
-  ctx.fillText(`${Math.round(state.stamina)}%`, 344, 105);
-  // Farmer threat meter: how close the net is.
-  const threat = 1 - state.farmerGap / 340;
-  ctx.fillStyle = COLORS.hudPanelDark;
-  ctx.beginPath();
-  ctx.roundRect(14, 126, 340, 26, 13);
-  ctx.fill();
-  ctx.fillStyle = threat > 0.66 ? COLORS.danger : threat > 0.33 ? '#ff9a3d' : '#5da83a';
-  ctx.beginPath();
-  ctx.roundRect(16, 128, 336 * threat, 22, 11);
-  ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.font = `bold 15px ${FONT}`;
-  ctx.textAlign = 'left';
-  ctx.fillText('FARMER', 24, 139);
-  ctx.textAlign = 'right';
-  ctx.fillText(threat > 0.66 ? 'HE IS RIGHT BEHIND YOU!' : threat > 0.33 ? 'CLOSING IN…' : 'FAR BEHIND', 344, 139);
+}
+
+function drawScenery(ctx, cameraX) {
+  // The barn and pines drift by slower than the yard (parallax).
+  const barnX = 1060 - ((cameraX * 0.15) % 1500);
+  drawBarn(ctx, barnX, GROUND_Y, 0.9);
+  for (let i = 0; i < 4; i += 1) {
+    const span = 1500;
+    const pineX = ((i * 380 - cameraX * 0.35) % span + span) % span - 80;
+    drawPine(ctx, pineX, GROUND_Y, 0.8 + (i % 2) * 0.25);
+  }
 }
 
 function drawWorld(ctx, state) {
-  drawSky(ctx, state);
-  drawBackdrop(ctx, state);
-  drawGround(ctx, state);
-  drawDecor(ctx, state);
-  for (const g of state.gravy) {
-    const x = g.wx - state.cameraX;
-    if (x > -60 && x < VIEW_W + 60) drawGravyBoat(ctx, x, g.y, 1.2, state.time * 2);
+  drawSky(ctx, state.time);
+  drawScenery(ctx, state.cameraX);
+  drawGround(ctx, state.cameraX);
+
+  // The Forest Gate, waiting at 900 m.
+  const gateX = TOTAL_DISTANCE_M * PX_PER_METER - state.cameraX;
+  if (gateX > -260 && gateX < VIEW_W + 260) drawGate(ctx, gateX, GROUND_Y);
+
+  for (const corn of state.corns) {
+    if (corn.taken) continue;
+    const x = corn.wx - state.cameraX;
+    if (x > -40 && x < VIEW_W + 40) drawCorn(ctx, x, corn.y);
   }
-  for (const c of state.corns) {
-    const x = c.wx - state.cameraX;
-    if (x > -40 && x < VIEW_W + 40) drawCorn(ctx, x, c.y, 1.15, state.time * 3 + c.wx);
+  for (const gravy of state.gravies) {
+    const x = gravy.wx - state.cameraX;
+    if (x > -40 && x < VIEW_W + 40) drawGravy(ctx, x, GROUND_Y);
   }
-  for (const o of state.ovens) {
-    const x = o.wx - state.cameraX;
-    if (x > -160 && x < VIEW_W + 160) {
-      // Oven pit: flames licking out of a hole, the oven body standing behind it.
-      ctx.save();
-      ctx.translate(x, GROUND_Y);
-      ctx.fillStyle = '#1c1c22';
-      ctx.beginPath();
-      ctx.ellipse(0, 8, o.w / 2, 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-      drawOven(ctx, 0, -o.h + 14, 1.25, state.time);
-      ctx.restore();
+  for (const fence of state.fences) {
+    const x = fence.wx - state.cameraX;
+    if (x > -120 && x < VIEW_W + 120) drawFence(ctx, x, GROUND_Y);
+  }
+  for (const oven of state.ovens) {
+    const x = oven.wx - state.cameraX;
+    if (x > -140 && x < VIEW_W + 140) drawOven(ctx, x, GROUND_Y, state.time);
+  }
+  for (const knife of state.knives) {
+    const x = knife.wx - state.cameraX;
+    if (x > -80 && x < VIEW_W + 80) {
+      drawKnife(ctx, x, GROUND_Y, state.time * 2.4 + knife.phase);
     }
   }
-  for (const f of state.fences) {
-    const x = f.wx - state.cameraX;
-    if (x > -100 && x < VIEW_W + 100) drawFence(ctx, x, GROUND_Y, 1.4);
+
+  // The farmer, chasing from behind at the current gap.
+  const farmerX = state.turkey.x - state.farmerGap;
+  if (farmerX > -240 && farmerX < VIEW_W) {
+    drawFarmer(ctx, farmerX, GROUND_Y, state.time * 11);
   }
-  for (const k of state.knives) {
-    const x = k.wx - state.cameraX;
-    if (x > -140 && x < VIEW_W + 140) drawKnife(ctx, x, k.y, 1.6, k.angle);
-  }
-  // The chase, poster-style: farmer big behind, turkey big ahead.
-  const t = state.turkey;
-  const blink = state.invuln > 0 && Math.floor(state.time * 12) % 2 === 0;
-  ctx.save();
-  if (blink) ctx.globalAlpha = 0.35;
-  drawFarmer(ctx, state.farmer.x, state.farmer.y, FARMER_SCALE, state.phase);
-  if (t.ducking) {
-    ctx.save();
-    ctx.translate(t.x, GROUND_Y);
-    ctx.scale(1.5, 0.5);
-    ctx.translate(-t.x, -GROUND_Y);
-    drawTurkey(ctx, t.x, t.y + 81, TURKEY_SCALE, state.phase, 1);
-    ctx.restore();
-  } else {
-    drawTurkey(ctx, t.x, t.y + 81, TURKEY_SCALE, t.grounded ? state.phase : 0.6, 1);
-  }
-  ctx.restore();
+
+  // GOBBLE BURST: a golden ring and speed lines around the turkey.
   if (state.burst) {
-    // Speed lines + a golden burst ring while bursting.
-    ctx.strokeStyle = 'rgba(255,217,77,0.9)';
+    ctx.strokeStyle = 'rgba(255, 180, 0, 0.9)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(state.turkey.x + 42, GROUND_Y - state.turkey.feet - 90, 96, 84, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.lineWidth = 4;
-    for (let i = 0; i < 3; i += 1) {
-      const lx = t.x - 90 - i * 34 - ((state.time * 900) % 34);
+    for (let i = 0; i < 5; i += 1) {
+      const y = 180 + i * 86;
+      const len = 60 + ((i * 37) % 50);
       ctx.beginPath();
-      ctx.moveTo(lx, t.y + 30 + i * 42);
-      ctx.lineTo(lx + 52, t.y + 30 + i * 42);
+      ctx.moveTo(60, y);
+      ctx.lineTo(60 + len, y);
       ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(255,217,77,0.7)';
-    ctx.beginPath();
-    ctx.arc(t.x, t.y + 75, 108 + Math.sin(state.time * 14) * 6, 0, Math.PI * 2);
-    ctx.stroke();
   }
-  if (state.shield) {
-    ctx.strokeStyle = 'rgba(247,232,201,0.9)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(t.x, t.y + 75, 104, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  if (state.flash > 0) {
-    ctx.fillStyle = `rgba(226,59,46,${state.flash * 0.5})`;
+
+  drawTurkey(ctx, state.turkey.x, GROUND_Y, {
+    phase: state.time * 11,
+    feet: state.turkey.feet,
+    ducking: state.turkey.ducking,
+    burst: state.burst,
+  });
+
+  // A red flash while the turkey is reeling from a hit.
+  if (state.hitFlash > 0) {
+    ctx.fillStyle = `rgba(217, 38, 38, ${state.hitFlash * 0.28})`;
     ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   }
 }
 
-function panel(ctx, x, y, w, h) {
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+function drawHud(ctx, state) {
+  const forestLeft = Math.max(0, TOTAL_DISTANCE_M - Math.floor(state.distanceM));
+  panel(ctx, 20, 16, 300, 64);
+  bigText(ctx, `SCORE ${state.score}`, 36, 48, 30, DAYLIGHT.hudInk, 'left');
+  panel(ctx, 470, 16, 340, 64);
+  bigText(ctx, `FOREST ${forestLeft}m`, 640, 40, 30, DAYLIGHT.hudInk);
+  bigText(ctx, `ACT ${state.act + 1} — ${['Barnyard', 'Cornfield', 'Forest Gate'][state.act]}`, 640, 66, 15, DAYLIGHT.hudInk);
+  panel(ctx, 980, 16, 280, 64);
+  ctx.font = '34px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  let hearts = '';
+  for (let i = 0; i < 3; i += 1) hearts += i < state.lives ? '♥' : '♡';
+  ctx.fillStyle = DAYLIGHT.heart;
+  ctx.fillText(hearts, 1120, 48);
+
+  // BURST meter, bottom left; the FARMER bar, bottom right.
+  panel(ctx, 20, VIEW_H - 64, 320, 44);
+  bigText(ctx, 'BURST', 36, VIEW_H - 42, 20, DAYLIGHT.hudInk, 'left');
+  ctx.fillStyle = '#d8d8d8';
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 16);
+  ctx.roundRect(120, VIEW_H - 52, 200, 20, 10);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(28,43,18,0.35)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-}
+  ctx.fillStyle = state.burst ? '#ff8c00' : DAYLIGHT.burstFill;
+  ctx.beginPath();
+  ctx.roundRect(120, VIEW_H - 52, Math.max(0, 200 * (state.stamina / 100)), 20, 10);
+  ctx.fill();
 
-function drawTitle(ctx, state, best) {
-  panel(ctx, 150, 100, 980, 520);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#c0392b';
-  ctx.font = `bold 78px ${FONT}`;
-  ctx.fillText('DINNER BELL DASH', 640, 200);
-  ctx.fillStyle = COLORS.hudText;
-  ctx.font = `bold 26px ${FONT}`;
-  ctx.fillText('One turkey. One farmyard. One dinner bell.', 640, 244);
-  ctx.fillStyle = '#5a6b4a';
-  ctx.font = `20px ${FONT}`;
-  ctx.fillText('Thanksgiving is tonight. The farmer, his oven and his carving', 640, 282);
-  ctx.fillText('knife all want you on the table. Reach the Forest Gate — 900 m.', 640, 310);
-  // The cast, drawn live on the title — clear of the text lines.
-  drawTurkey(ctx, 400, 440, 1.6, state.phase, 1);
-  drawFarmer(ctx, 250, 445, 1.1, state.phase);
-  drawOven(ctx, 920, 480, 1.0, state.time);
-  drawKnife(ctx, 810, 400, 1.1, -0.5);
-  drawCorn(ctx, 540, 445, 1.1, state.time * 2);
-  ctx.fillStyle = COLORS.hudText;
-  ctx.font = `bold 20px ${FONT}`;
-  ctx.fillText('SPACE / ↑ / CLICK — jump  ·  ↓ / S — duck  ·  SHIFT — GOBBLE BURST', 640, 520);
-  ctx.fillStyle = '#c0392b';
-  ctx.font = `bold 28px ${FONT}`;
-  ctx.fillText('PRESS SPACE OR CLICK TO RUN', 640, 566);
-  if (best > 0) {
-    ctx.fillStyle = '#5a6b4a';
-    ctx.font = `18px ${FONT}`;
-    ctx.fillText(`Best score: ${best}`, 640, 600);
+  panel(ctx, VIEW_W - 360, VIEW_H - 64, 340, 44);
+  bigText(ctx, 'FARMER', VIEW_W - 344, VIEW_H - 42, 20, DAYLIGHT.hudInk, 'left');
+  ctx.fillStyle = '#d8d8d8';
+  ctx.beginPath();
+  ctx.roundRect(VIEW_W - 246, VIEW_H - 52, 200, 20, 10);
+  ctx.fill();
+  const gapRatio = Math.max(0, Math.min(1, state.farmerGap / (FARMER_START_GAP + 140)));
+  ctx.fillStyle = DAYLIGHT.farmerFill;
+  ctx.beginPath();
+  ctx.roundRect(VIEW_W - 246, VIEW_H - 52, 200 * gapRatio, 20, 10);
+  ctx.fill();
+
+  if (state.shield) {
+    panel(ctx, 360, VIEW_H - 64, 190, 44);
+    bigText(ctx, '🛡 GRAVY SHIELD', 455, VIEW_H - 42, 18, DAYLIGHT.hudInk);
   }
 }
 
-function drawOver(ctx, state, best) {
-  const escaped = state.escaped;
-  panel(ctx, 220, 110, 840, 500);
-  ctx.textAlign = 'center';
-  if (escaped) {
-    drawForestGate(ctx, 880, 420, 0.75, state.time);
-    drawTurkey(ctx, 430, 425, 1.5, state.phase, 1);
-    ctx.fillStyle = '#3d8a2a';
-    ctx.font = `bold 72px ${FONT}`;
-    ctx.fillText('ESCAPED!', 640, 205);
-    ctx.fillStyle = COLORS.hudText;
-    ctx.font = `24px ${FONT}`;
-    ctx.fillText('You made it to the Forest Gate. No turkey dinner tonight!', 640, 490);
-  } else {
-    drawFarmer(ctx, 540, 400, 1.3, 0);
-    drawTurkey(ctx, 730, 420, 1.1, 0, -1);
-    ctx.fillStyle = COLORS.danger;
-    ctx.font = `bold 72px ${FONT}`;
-    const title = state.cause === 'roasted' ? 'ROASTED!' : state.cause === 'carved' ? 'CARVED!' : state.cause === 'tripped' ? 'TRIPPED!' : 'CAUGHT!';
-    ctx.fillText(title, 640, 220);
-    ctx.fillStyle = COLORS.hudText;
-    ctx.font = `24px ${FONT}`;
-    const line = state.cause === 'roasted'
-      ? 'The oven got you. The farmer is already preheating for next year.'
-      : state.cause === 'carved'
-        ? 'The carving knife found you. Dinner is served — almost.'
-        : state.cause === 'tripped'
-          ? 'You tripped on a fence. The farmer did not wait around.'
-          : 'The farmer caught you. The dinner bell was already ringing.';
-    ctx.fillText(line, 640, 490);
-  }
-  ctx.fillStyle = COLORS.hudText;
-  ctx.font = `bold 26px ${FONT}`;
-  ctx.fillText(`SCORE ${state.score}   ·   DISTANCE ${Math.floor(state.distanceM)} m   ·   BEST ${Math.max(best, state.score)}`, 640, 540);
-  ctx.fillStyle = '#c0392b';
-  ctx.font = `bold 26px ${FONT}`;
-  ctx.fillText('PRESS SPACE OR CLICK TO RUN AGAIN', 640, 580);
+function drawTitle(ctx, state) {
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  bigText(ctx, 'DINNER BELL DASH', 640, 108, 72, '#8a2f1d');
+  bigText(ctx, 'The farmer rang the dinner bell. Run 900 m to the Forest Gate!', 640, 168, 26, DAYLIGHT.hudInk);
+  bigText(ctx, 'SPACE / ↑ / CLICK — jump the fence and the oven', 640, 232, 24, DAYLIGHT.hudInk);
+  bigText(ctx, '↓ / S — duck under the carving knife', 640, 268, 24, DAYLIGHT.hudInk);
+  bigText(ctx, 'SHIFT (hold) / double-tap SPACE — GOBBLE BURST', 640, 304, 24, DAYLIGHT.hudInk);
+  bigText(ctx, 'Corn refills BURST · Gravy boat blocks one hit · 3 lives', 640, 340, 24, DAYLIGHT.hudInk);
+  bigText(ctx, 'P — pause      M — mute', 640, 386, 22, DAYLIGHT.hudInk);
+  // The cast, drawn small in a row.
+  drawTurkey(ctx, 430, 520, { phase: 0.6, feet: 0, ducking: false, burst: false });
+  drawFarmer(ctx, 640, 520, 0.6);
+  drawFence(ctx, 780, 520);
+  drawOven(ctx, 900, 520, 0);
+  drawCorn(ctx, 1060, 480);
+  bigText(ctx, 'Press SPACE or click to run!', 640, 620, 30, '#8a2f1d');
 }
 
-export function createRenderer(canvas) {
-  const ctx = canvas.getContext('2d');
-  return {
-    draw(state, screen, best) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      const scale = Math.min(canvas.width / VIEW_W, canvas.height / VIEW_H);
-      const ox = (canvas.width - VIEW_W * scale) / 2;
-      const oy = (canvas.height - VIEW_H * scale) / 2;
-      ctx.setTransform(scale, 0, 0, scale, ox, oy);
-      drawWorld(ctx, state);
-      if (screen === SCREEN_PLAY || screen === SCREEN_PAUSED) drawHud(ctx, state);
-      if (screen === SCREEN_TITLE) drawTitle(ctx, state, best);
-      else if (screen === SCREEN_OVER) drawOver(ctx, state, best);
-      else if (screen === SCREEN_PAUSED) {
-        panel(ctx, 440, 280, 400, 140);
-        ctx.textAlign = 'center';
-        ctx.fillStyle = COLORS.hudText;
-        ctx.font = `bold 40px ${FONT}`;
-        ctx.fillText('PAUSED', 640, 340);
-        ctx.font = `20px ${FONT}`;
-        ctx.fillText('P — resume', 640, 380);
-      }
-    },
-  };
+const END_TITLES = {
+  escaped: 'ESCAPED!',
+  caught: 'CAUGHT!',
+  fence: 'TRIPPED!',
+  oven: 'ROASTED!',
+  knife: 'CARVED!',
+};
+
+const END_LINES = {
+  escaped: 'You reached the Forest Gate. Thanksgiving is cancelled!',
+  caught: 'The farmer grabbed you. Dinner is served...',
+  fence: 'You tripped over a fence and the farmer caught up.',
+  oven: 'You fell into the oven. Thanksgiving is served...',
+  knife: 'The carving knife caught you. Dinner is served...',
+};
+
+function drawEnd(ctx, state) {
+  ctx.fillStyle = state.escaped ? 'rgba(38, 90, 40, 0.82)' : 'rgba(90, 30, 20, 0.82)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  const title = END_TITLES[state.cause] ?? 'CAUGHT!';
+  bigText(ctx, title, 640, 220, 84, '#ffffff');
+  bigText(ctx, END_LINES[state.cause] ?? '', 640, 300, 26, '#ffffff');
+  bigText(ctx, `SCORE ${state.score}   ·   ${Math.floor(state.distanceM)} m of 900 m`, 640, 360, 30, '#ffe9a8');
+  bigText(ctx, 'Press SPACE or click to run again!', 640, 440, 28, '#ffffff');
+}
+
+function drawPaused(ctx) {
+  ctx.fillStyle = 'rgba(20, 30, 20, 0.55)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  bigText(ctx, 'PAUSED', 640, 330, 72, '#ffffff');
+  bigText(ctx, 'Press P to keep running', 640, 400, 26, '#ffffff');
+}
+
+// Draw one frame. `screen` is 'title' | 'play' | 'paused' | 'over'.
+export function renderFrame(ctx, world, screen) {
+  const state = world.state;
+  drawWorld(ctx, state);
+  if (screen === 'play' || screen === 'paused') drawHud(ctx, state);
+  if (screen === 'title') drawTitle(ctx, state);
+  if (screen === 'over') drawEnd(ctx, state);
+  if (screen === 'paused') drawPaused(ctx);
 }

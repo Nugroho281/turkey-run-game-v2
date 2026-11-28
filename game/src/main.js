@@ -1,167 +1,116 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed
-// 1/60 s steps, and the renderer paints what is there. DINNER BELL DASH is a
-// single side-view runner: Space / ↑ / click jumps, ↓ / S ducks, Shift (or a
-// double-tap of Space) fires GOBBLE BURST. Screens: title, play, paused, over
-// (caught or escaped), with restart. ?seed=N fixes the spawns. ?shot=cover|
-// title|play|end (with &seed= &outcome=escaped|caught) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady
-// for a screenshot.
-import { BEST_KEY, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_BURST, EVENT_CORN, EVENT_HIT, EVENT_OVER, EVENT_SHIELD } from './world.js';
-import { ACTION_CONFIRM, ACTION_JUMP, ACTION_PAUSE, createInput } from './input.js';
-import { createAudio } from './audio.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Boot and the frame loop for DINNER BELL DASH. This file owns the
+// screens (title, play, paused, over), the status line screen readers
+// announce, the debug hook the headless QA drives through, and the
+// screenshot staging the `?shot=` query poses. The world itself lives in
+// world.js and knows nothing about the browser.
+import { STEP, VIEW_H, VIEW_W } from './config.js';
+import { createWorld, EVENT_BURST, EVENT_CORN, EVENT_HIT, EVENT_OVER } from './world.js';
+import { renderFrame } from './render.js';
+import { createControls } from './input.js';
+import { createSoundboard } from './audio.js';
 import { stageShot } from './shots.js';
 
-const MAX_FRAME = 0.25;
+const canvas = document.querySelector('#game');
+const statusEl = document.querySelector('#status');
+const ctx = canvas.getContext('2d');
+canvas.width = VIEW_W;
+canvas.height = VIEW_H;
 
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const outcome = params.get('outcome') === 'caught' ? 'caught' : 'escaped';
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number(params.get('seed') ?? 1) || 1;
+const shotName = params.get('shot');
+const shotOutcome = params.get('outcome') ?? 'escaped';
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
 const world = createWorld(seed);
-const renderer = createRenderer(canvas);
-const audio = createAudio();
-void createRandom;
+const controls = createControls(canvas);
+const sounds = createSoundboard();
+controls.attach();
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+let screen = 'title';
+let muted = false;
+let lastNow = 0;
+let timeLeft = 0;
+
+// The live hook the headless QA reads: the world state, always the same
+// object, so a restart never orphans it.
+window.__turkeyRun = { state: world.state, world };
+
+function setStatus(text) {
+  if (statusEl) statusEl.textContent = text;
+}
+
+function endStatusText() {
+  const s = world.state;
+  if (s.escaped) return 'Escaped! The turkey reached the Forest Gate.';
+  if (s.cause === 'oven') return 'Roasted! The turkey fell in the oven.';
+  if (s.cause === 'knife') return 'Carved! The carving knife caught the turkey.';
+  return 'Caught! The farmer grabbed the turkey.';
+}
+
+function startRun() {
+  world.reset();
+  screen = 'play';
+  setStatus('Playing — Dinner Bell Dash');
+  sounds.click();
+}
+
+function togglePause() {
+  if (screen === 'play') {
+    screen = 'paused';
+    setStatus('Paused — press P to resume');
+  } else if (screen === 'paused') {
+    screen = 'play';
+    setStatus('Playing — Dinner Bell Dash');
   }
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
+// One frame: poll the controls, step the world in fixed ticks, play the
+// sounds the tick reports, and paint.
+function frame(now) {
+  const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
+  lastNow = now;
+  const input = controls.poll();
+
+  if (input.mute) {
+    muted = sounds.setMuted(!muted);
   }
-}
+  if (input.pause) togglePause();
 
-function runShot(name) {
-  const scene = stageShot(name, world, outcome);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-  let jumpEdge = false;
-
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    audio.unlock();
-    audio.gobble();
-    announce('Playing. Space to jump, Down to duck, Shift for Gobble Burst. Reach the Forest Gate, 900 metres.');
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    if (world.state.escaped) {
-      audio.escaped();
-      announce(`Escaped! Score ${world.state.score}. Best ${best}. Press Space to run again.`);
-    } else {
-      audio.caught();
-      announce(`Caught! Score ${world.state.score}. Best ${best}. Press Space to run again.`);
-    }
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_JUMP) jumpEdge = true;
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, { jump: false, duck: false, burst: false }, true);
-      return;
-    }
-    const s = world.state;
-    const bursting = input.burstHeld();
-    const events = world.step(STEP, { jump: jumpEdge, duck: input.duckHeld(), burst: bursting }, false);
-    jumpEdge = false;
-    if (events & EVENT_CORN) audio.corn();
-    if (events & EVENT_SHIELD) audio.shield();
-    if (events & EVENT_BURST) audio.burst();
-    if (events & EVENT_HIT) {
-      audio.hit();
-      announce(s.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${s.lives} lives left.`);
-    }
-    if (events & EVENT_OVER) endGame();
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
+  if (screen === 'title' || screen === 'over') {
+    if (input.start) startRun();
+  } else if (screen === 'play') {
+    timeLeft += dt;
+    while (timeLeft >= STEP) {
+      timeLeft -= STEP;
+      const events = world.step(STEP, input, false);
+      if (events & EVENT_BURST) sounds.burst();
+      if (events & EVENT_CORN) sounds.corn();
+      if (events & EVENT_HIT) sounds.thud();
+      if (events & EVENT_OVER) {
+        screen = 'over';
+        setStatus(endStatusText());
+        if (world.state.escaped) sounds.win();
+        else sounds.lose();
+        break;
       }
-    } else {
-      accumulator = 0;
     }
-    renderer.draw(world.state, screen, best);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-  window.addEventListener('keydown', (event) => {
-    if (event.code === 'KeyM') {
-      const muted = audio.toggleMute();
-      announce(muted ? 'Muted.' : 'Sound on.');
-    }
-  });
-
-  announce('Dinner Bell Dash. Press Space or click to start. Escape the farmer and reach the Forest Gate.');
-  // Debug hook for headless QA only: read-only view of the live world + screen.
-  window.__turkeyRun = {
-    get state() { return world.state; },
-    get screen() { return screen; },
-  };
+  renderFrame(ctx, world, screen);
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+// Screenshot staging: pose the world, paint once, and tell the QA the
+// frame is ready. Nothing steps afterwards; the shot is frozen.
+if (shotName) {
+  screen = stageShot(world, shotName, shotOutcome);
+  if (screen === 'title') setStatus('Dinner Bell Dash — press Space or click to play');
+  else if (screen === 'over') setStatus(endStatusText());
+  else setStatus('Playing — Dinner Bell Dash');
+  renderFrame(ctx, world, screen);
+  window.__shotReady = true;
+} else {
+  setStatus('Dinner Bell Dash — press Space or click to play');
+  lastNow = performance.now();
+  requestAnimationFrame(frame);
+}

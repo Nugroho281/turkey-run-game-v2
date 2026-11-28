@@ -1,9 +1,9 @@
-// Every sprite in DINNER BELL DASH, drawn in code — no image files. One
-// coherent bright-daylight palette: blue sky, green field, red barn, a plump
-// brown-orange turkey and a farmer in blue overalls with a raised net. All
-// functions take a canvas 2D context; `s` scales the sprite (the turkey is
-// drawn at ~2.3 for its ~190 px hero size).
-import { COLORS } from './config.js';
+// Every picture in DINNER BELL DASH, drawn in code: no image files, no
+// network. The turkey, the farmer, the oven, the knife, the corn, the barn
+// and the Forest Gate are all flat canvas shapes in bright daylight, so a
+// frame reads as a chase poster in three seconds. Each draw call takes an
+// anchor (the left edge, and the ground line or the item's y) and a pose.
+import { DAYLIGHT, GROUND_Y, VIEW_W } from './config.js';
 
 function ellipse(ctx, x, y, rx, ry) {
   ctx.beginPath();
@@ -11,442 +11,340 @@ function ellipse(ctx, x, y, rx, ry) {
   ctx.fill();
 }
 
-/** The hero: a plump turkey, mid-stride, tail fanned. `phase` animates the legs. */
-export function drawTurkey(ctx, x, y, s, phase, facing = 1) {
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// -- the turkey --------------------------------------------------------------
+// A big brown bird in full sprint, facing right. `pose` carries the run
+// cycle (`phase`), how high the feet are (`feet`), whether it ducks, and
+// whether GOBBLE BURST is on (golden outline + speed lines are the
+// renderer's job; the bird itself just leans further forward).
+export function drawTurkey(ctx, x, groundY, pose) {
+  const { phase, feet, ducking, burst } = pose;
+  const lift = feet;
+  const bodyY = groundY - lift - (ducking ? 62 : 96);
+  const squash = ducking ? 0.62 : 1;
+  const lean = burst ? 0.16 : 0.06;
   ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(facing * s, s);
-  const legSwing = Math.sin(phase) * 7;
-  // Tail fan: five feathers.
-  ctx.fillStyle = COLORS.turkeyTail;
+  ctx.translate(x + 42, bodyY);
+  ctx.rotate(lean);
+  ctx.scale(1, squash);
+
+  // Tail fan: five dark feathers fanning up behind.
+  ctx.fillStyle = DAYLIGHT.turkeyTail;
   for (let i = -2; i <= 2; i += 1) {
     ctx.save();
-    ctx.translate(-26, -6);
-    ctx.rotate(i * 0.32 - 0.15);
-    ctx.beginPath();
-    ctx.ellipse(-14, 0, 20, 7, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#a34d1c';
-    ctx.beginPath();
-    ctx.ellipse(-30, 0, 6, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = COLORS.turkeyTail;
+    ctx.rotate(-0.5 + i * 0.32);
+    ellipse(ctx, -58, -34, 10, 34);
     ctx.restore();
   }
-  // Legs, running.
-  ctx.strokeStyle = '#e8a34c';
-  ctx.lineWidth = 4;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(-4, 16); ctx.lineTo(-4 + legSwing, 30);
-  ctx.moveTo(6, 16); ctx.lineTo(6 - legSwing, 30);
-  ctx.stroke();
-  // Body.
-  ctx.fillStyle = COLORS.turkeyBody;
-  ellipse(ctx, 0, 0, 30, 24);
-  // Wing.
-  ctx.fillStyle = COLORS.turkeyWing;
-  ctx.beginPath();
-  ctx.ellipse(-4, -2, 20, 13, -0.4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#5a3a1a';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-20, -8); ctx.lineTo(8, 2);
-  ctx.moveTo(-18, -2); ctx.lineTo(10, 8);
-  ctx.stroke();
-  // Neck + head.
-  ctx.fillStyle = COLORS.turkeyHead;
-  ctx.beginPath();
-  ctx.ellipse(22, -26, 9, 16, 0.3, 0, Math.PI * 2);
-  ctx.fill();
-  ellipse(ctx, 28, -40, 11, 10);
-  // Beak.
-  ctx.fillStyle = '#f2a93b';
-  ctx.beginPath();
-  ctx.moveTo(36, -42); ctx.lineTo(50, -38); ctx.lineTo(36, -34);
-  ctx.closePath(); ctx.fill();
-  // Wattle.
-  ctx.fillStyle = COLORS.turkeyWattle;
-  ctx.beginPath();
-  ctx.ellipse(34, -32, 4, 8, 0.3, 0, Math.PI * 2);
-  ctx.fill();
-  // Eye: wide, panicked.
-  ctx.fillStyle = '#fff';
-  ellipse(ctx, 30, -43, 4.5, 5);
-  ctx.fillStyle = '#111';
-  ellipse(ctx, 31.5, -43, 2.2, 2.6);
-  // Sweat drop of panic.
-  ctx.fillStyle = '#bfe3ff';
-  ctx.beginPath();
-  ctx.ellipse(18, -52, 3, 5, 0.4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-/** The farmer: blue overalls, straw hat, butterfly net raised, boots pounding. */
-export function drawFarmer(ctx, x, y, s, phase) {
+  // Body: a fat brown oval.
+  ctx.fillStyle = DAYLIGHT.turkeyBody;
+  ellipse(ctx, 0, 0, 58, 46);
+  // Wing: a lighter oval that pumps with the run.
+  ctx.fillStyle = DAYLIGHT.turkeyWing;
   ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(s, s);
-  const legSwing = Math.sin(phase) * 8;
-  // Net held high behind him.
-  ctx.strokeStyle = '#8a6d3b';
-  ctx.lineWidth = 4;
+  ctx.translate(-6, 4);
+  ctx.rotate(Math.sin(phase) * 0.25 - 0.3);
+  ellipse(ctx, 0, 0, 34, 22);
+  ctx.restore();
+  // Neck and head, stretched forward.
+  ctx.fillStyle = DAYLIGHT.turkeyBody;
+  ctx.save();
+  ctx.translate(46, -38);
+  ctx.rotate(-0.5);
+  ellipse(ctx, 0, 0, 13, 30);
+  ctx.restore();
+  ctx.fillStyle = DAYLIGHT.turkeyHead;
+  ellipse(ctx, 62, -62, 17, 15);
+  // Beak, wattle and eye.
+  ctx.fillStyle = DAYLIGHT.turkeyBeak;
   ctx.beginPath();
-  ctx.moveTo(-14, -58); ctx.lineTo(-38, -96);
-  ctx.stroke();
-  ctx.strokeStyle = '#5a5a5a';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.ellipse(-44, -102, 18, 14, -0.5, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(90,90,90,0.6)';
-  ctx.beginPath();
-  ctx.moveTo(-58, -108); ctx.lineTo(-32, -96);
-  ctx.moveTo(-52, -92); ctx.lineTo(-36, -110);
-  ctx.stroke();
-  // Legs.
-  ctx.strokeStyle = '#1d2f42';
-  ctx.lineWidth = 9;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(-6, 8); ctx.lineTo(-6 + legSwing, 30);
-  ctx.moveTo(6, 8); ctx.lineTo(6 - legSwing, 30);
-  ctx.stroke();
-  // Overalls body.
-  ctx.fillStyle = COLORS.farmerOveralls;
-  ctx.fillRect(-14, -34, 28, 44);
-  ctx.fillStyle = COLORS.farmerShirt;
-  ctx.fillRect(-14, -34, 28, 14);
-  ctx.fillStyle = '#c9a227';
-  ctx.fillRect(-14, -20, 28, 3);
-  // Arms: one pumping, one holding the net.
-  ctx.strokeStyle = COLORS.farmerShirt;
+  ctx.moveTo(76, -66);
+  ctx.lineTo(96, -60);
+  ctx.lineTo(76, -56);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = DAYLIGHT.turkeyWattle;
+  ellipse(ctx, 66, -48, 5, 9);
+  ctx.fillStyle = '#1c1c1c';
+  ellipse(ctx, 66, -66, 3, 3);
+  ctx.restore();
+
+  // Legs: two orange sticks scissoring with the run cycle.
+  const swing = Math.sin(phase) * 22;
+  const swing2 = Math.sin(phase + Math.PI) * 22;
+  ctx.strokeStyle = '#ff9f1c';
   ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(10, -28); ctx.lineTo(24, -8 - legSwing * 0.5);
-  ctx.moveTo(-12, -30); ctx.lineTo(-16, -56);
+  ctx.moveTo(x + 30, groundY - lift - 52);
+  ctx.lineTo(x + 30 + swing, groundY - lift);
+  ctx.moveTo(x + 54, groundY - lift - 52);
+  ctx.lineTo(x + 54 + swing2, groundY - lift);
   ctx.stroke();
-  // Head + hat.
-  ctx.fillStyle = COLORS.farmerSkin;
-  ellipse(ctx, 0, -46, 12, 12);
-  ctx.fillStyle = COLORS.farmerHat;
+  // Feet.
+  ctx.fillStyle = '#ff9f1c';
+  ellipse(ctx, x + 30 + swing + 6, groundY - lift - 2, 10, 4);
+  ellipse(ctx, x + 54 + swing2 + 6, groundY - lift - 2, 10, 4);
+}
+
+// -- the farmer --------------------------------------------------------------
+// A tall farmer in overalls and a straw hat, net raised high, pounding
+// after the turkey from the left. He is drawn at his own screen x; the
+// caller skips him when he has run off the left edge.
+export function drawFarmer(ctx, x, groundY, phase) {
+  const step = Math.sin(phase) * 18;
+  const step2 = Math.sin(phase + Math.PI) * 18;
+  ctx.save();
+  ctx.translate(x, groundY);
+  // Legs in dark overalls.
+  ctx.strokeStyle = DAYLIGHT.farmerOveralls;
+  ctx.lineWidth = 12;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.ellipse(0, -54, 20, 5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillRect(-11, -66, 22, 12);
-  ctx.fillStyle = '#8a6d3b';
-  ctx.fillRect(-11, -57, 22, 3);
-  // Angry eyes + moustache.
-  ctx.fillStyle = '#111';
-  ellipse(ctx, 5, -48, 2, 2.4);
-  ellipse(ctx, 11, -48, 2, 2.4);
-  ctx.strokeStyle = '#5a3a1a';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(2, -38); ctx.lineTo(12, -38);
+  ctx.moveTo(-6, -92);
+  ctx.lineTo(-6 + step, 0);
+  ctx.moveTo(10, -92);
+  ctx.lineTo(10 + step2, 0);
   ctx.stroke();
-  ctx.restore();
-}
-
-/** The oven: a black range with a glowing door and licking flames. `heat` flickers. */
-export function drawOven(ctx, x, y, s, heat) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(s, s);
-  // Heat halo.
-  const glow = ctx.createRadialGradient(0, -10, 8, 0, -10, 90);
-  glow.addColorStop(0, 'rgba(255,122,26,0.55)');
-  glow.addColorStop(1, 'rgba(255,122,26,0)');
-  ctx.fillStyle = glow;
+  // Torso: shirt and overalls bib.
+  ctx.fillStyle = DAYLIGHT.farmerShirt;
+  roundRect(ctx, -24, -168, 52, 82, 12);
+  ctx.fillStyle = DAYLIGHT.farmerOveralls;
+  roundRect(ctx, -20, -120, 44, 34, 8);
+  // Head and straw hat.
+  ctx.fillStyle = DAYLIGHT.farmerSkin;
+  ellipse(ctx, 4, -182, 16, 16);
+  ctx.fillStyle = DAYLIGHT.farmerHat;
+  ellipse(ctx, 4, -194, 24, 7);
+  roundRect(ctx, -12, -208, 32, 14, 6);
+  // Raised arm holding the net high behind him.
+  ctx.strokeStyle = DAYLIGHT.farmerSkin;
+  ctx.lineWidth = 9;
   ctx.beginPath();
-  ctx.arc(0, -10, 90, 0, Math.PI * 2);
-  ctx.fill();
-  // Body.
-  ctx.fillStyle = COLORS.ovenBody;
-  ctx.fillRect(-46, -78, 92, 78);
-  ctx.fillStyle = '#2a2a32';
-  ctx.fillRect(-46, -78, 92, 10);
-  // Dials.
-  ctx.fillStyle = '#cfd6e0';
-  for (let i = 0; i < 3; i += 1) { ellipse(ctx, -28 + i * 28, -70, 5, 5); }
-  // Glowing door.
-  const flicker = 0.75 + 0.25 * Math.sin(heat * 9) * Math.sin(heat * 5.3);
-  ctx.fillStyle = `rgba(255,${Math.floor(140 + 60 * flicker)},26,${0.85 * flicker + 0.15})`;
-  ctx.fillRect(-36, -56, 72, 46);
-  ctx.strokeStyle = '#1c1c22';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(-36, -56, 72, 46);
-  // Flames.
-  ctx.fillStyle = COLORS.ovenFire;
-  for (let i = 0; i < 3; i += 1) {
-    const fx = -22 + i * 22;
-    const fh = 12 + 6 * Math.sin(heat * 11 + i * 2.1);
-    ctx.beginPath();
-    ctx.moveTo(fx - 8, -12);
-    ctx.quadraticCurveTo(fx, -12 - fh, fx + 8, -12);
-    ctx.closePath();
-    ctx.fill();
-  }
-  // "HOT!" warning, so the oven reads as the dinner oven at a glance.
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('HOT!', 0, -84);
-  ctx.restore();
-}
-
-/** The carving knife: long blade, dark handle, glinting edge. `angle` = flight tilt. */
-export function drawKnife(ctx, x, y, s, angle) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.scale(s, s);
-  ctx.fillStyle = COLORS.knifeBlade;
-  ctx.beginPath();
-  ctx.moveTo(0, -7);
-  ctx.lineTo(52, -4);
-  ctx.lineTo(62, 0);
-  ctx.lineTo(52, 4);
-  ctx.lineTo(0, 7);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = '#9aa5b1';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(4, 5); ctx.lineTo(52, 2);
+  ctx.moveTo(20, -150);
+  ctx.lineTo(52, -196);
   ctx.stroke();
-  // Glint.
-  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  // The net: a hoop on a stick, tilted forward over the turkey.
+  ctx.strokeStyle = '#8a6d3b';
+  ctx.lineWidth = 6;
   ctx.beginPath();
-  ctx.moveTo(18, -5); ctx.lineTo(30, -5); ctx.lineTo(24, 2); ctx.lineTo(14, 2);
-  ctx.closePath();
-  ctx.fill();
-  // Handle.
-  ctx.fillStyle = COLORS.knifeHandle;
-  ctx.beginPath();
-  ctx.roundRect(-26, -8, 28, 16, 6);
-  ctx.fill();
-  ctx.fillStyle = '#d9d9d9';
-  ellipse(ctx, -20, 0, 2.5, 2.5);
-  ellipse(ctx, -8, 0, 2.5, 2.5);
-  ctx.restore();
-}
-
-/** A corn cob pickup, golden with green husk. */
-export function drawCorn(ctx, x, y, s, bob) {
-  ctx.save();
-  ctx.translate(x, y + Math.sin(bob) * 3);
-  ctx.scale(s, s);
-  ctx.fillStyle = '#3f6b1e';
-  ctx.beginPath();
-  ctx.moveTo(-8, 14); ctx.lineTo(-16, 26); ctx.lineTo(-2, 20);
-  ctx.moveTo(8, 14); ctx.lineTo(16, 26); ctx.lineTo(2, 20);
-  ctx.fill();
-  ctx.fillStyle = COLORS.cornGold;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, 11, 17, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#d9a92c';
-  ctx.lineWidth = 1.5;
-  for (let r = -2; r <= 2; r += 1) {
-    ctx.beginPath();
-    ctx.ellipse(0, r * 6, 9 - Math.abs(r) * 2, 2.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/** The gravy boat: a one-hit shield pickup, cream-coloured with a golden pour. */
-export function drawGravyBoat(ctx, x, y, s, bob) {
-  ctx.save();
-  ctx.translate(x, y + Math.sin(bob) * 3);
-  ctx.scale(s, s);
-  ctx.fillStyle = COLORS.gravy;
-  ctx.beginPath();
-  ctx.moveTo(-20, -4);
-  ctx.quadraticCurveTo(-22, 12, 0, 14);
-  ctx.quadraticCurveTo(22, 12, 20, -4);
-  ctx.quadraticCurveTo(10, -10, 0, -8);
-  ctx.quadraticCurveTo(-10, -10, -20, -4);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = '#c9a227';
-  ctx.lineWidth = 2;
+  ctx.moveTo(52, -196);
+  ctx.lineTo(74, -226);
   ctx.stroke();
-  // Spout + handle.
-  ctx.fillStyle = COLORS.gravy;
-  ctx.beginPath();
-  ctx.moveTo(18, -6); ctx.lineTo(30, -14); ctx.lineTo(28, -2);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = '#c9a227';
-  ctx.beginPath();
-  ctx.arc(-20, 2, 7, Math.PI * 0.5, Math.PI * 1.5);
-  ctx.stroke();
-  ctx.fillStyle = '#e8b23a';
-  ctx.font = 'bold 11px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('GRAVY', 0, 6);
-  ctx.restore();
-}
-
-/** A wooden fence, for the runner's jump. */
-export function drawFence(ctx, x, y, s) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(s, s);
-  ctx.fillStyle = '#8a6a3f';
-  ctx.fillRect(-30, -34, 60, 6);
-  ctx.fillRect(-30, -18, 60, 6);
-  ctx.fillStyle = '#a07d4a';
-  ctx.fillRect(-26, -44, 8, 44);
-  ctx.fillRect(18, -44, 8, 44);
-  ctx.restore();
-}
-
-/** A red barn, far background — bright red with cream trim in daylight. */
-export function drawBarn(ctx, x, y, s) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(s, s);
-  ctx.fillStyle = COLORS.barnRed;
-  ctx.fillRect(-90, -120, 180, 120);
-  ctx.beginPath();
-  ctx.moveTo(-100, -120); ctx.lineTo(0, -180); ctx.lineTo(100, -120);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = COLORS.barnTrim;
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.moveTo(-90, -120); ctx.lineTo(0, -180); ctx.lineTo(90, -120);
-  ctx.stroke();
-  ctx.fillStyle = COLORS.barnDark;
-  ctx.fillRect(-30, -70, 60, 70);
-  ctx.strokeStyle = COLORS.barnTrim;
-  ctx.lineWidth = 4;
-  ctx.strokeRect(-30, -70, 60, 70);
-  ctx.beginPath();
-  ctx.moveTo(-30, -70); ctx.lineTo(30, 0);
-  ctx.moveTo(30, -70); ctx.lineTo(-30, 0);
-  ctx.stroke();
-  ctx.fillStyle = COLORS.barnTrim;
-  ctx.fillRect(-14, -160, 28, 24);
-  ctx.restore();
-}
-
-/** A corn stalk for the cornfield act. */
-export function drawCornStalk(ctx, x, y, s, sway) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(Math.sin(sway) * 0.05);
-  ctx.scale(s, s);
-  ctx.strokeStyle = COLORS.cornLeaf;
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.moveTo(0, 0); ctx.lineTo(0, -90);
-  ctx.stroke();
-  ctx.fillStyle = '#5d8a2e';
-  ctx.beginPath();
-  ctx.moveTo(0, -30); ctx.quadraticCurveTo(-26, -50, -34, -78); ctx.quadraticCurveTo(-12, -62, 0, -48);
-  ctx.closePath(); ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(0, -50); ctx.quadraticCurveTo(26, -70, 34, -96); ctx.quadraticCurveTo(12, -80, 0, -66);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = COLORS.cornGold;
-  ctx.beginPath();
-  ctx.ellipse(6, -62, 6, 14, 0.3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-/** A pine tree for the forest edge. */
-export function drawTree(ctx, x, y, s) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(s, s);
-  ctx.fillStyle = '#5a3a1a';
-  ctx.fillRect(-6, -30, 12, 30);
-  ctx.fillStyle = '#2e5d23';
-  for (let i = 0; i < 3; i += 1) {
-    ctx.beginPath();
-    ctx.moveTo(-34 + i * 7, -20 - i * 26);
-    ctx.lineTo(0, -70 - i * 26);
-    ctx.lineTo(34 - i * 7, -20 - i * 26);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-/** A round hay bale. */
-export function drawHayBale(ctx, x, y, s) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(s, s);
-  ctx.fillStyle = COLORS.hay;
-  ctx.beginPath();
-  ctx.arc(0, 0, 26, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = COLORS.hayDark;
+  ctx.strokeStyle = DAYLIGHT.farmerNet;
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.arc(0, 0, 18, 0, Math.PI * 2);
+  ctx.ellipse(88, -238, 26, 18, -0.4, 0, Math.PI * 2);
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(0, 0, 9, 0, Math.PI * 2);
+  ctx.moveTo(68, -252);
+  ctx.lineTo(108, -224);
+  ctx.moveTo(68, -224);
+  ctx.lineTo(108, -252);
   ctx.stroke();
   ctx.restore();
 }
 
-/** A big heart, for the lives in the HUD. `full` = red, otherwise an outline. */
-export function drawHeart(ctx, x, y, s, full) {
+// -- hazards and pickups -----------------------------------------------------
+export function drawFence(ctx, x, groundY) {
+  ctx.fillStyle = DAYLIGHT.fenceDark;
+  roundRect(ctx, x + 4, groundY - 64, 10, 64, 3);
+  roundRect(ctx, x + 66, groundY - 64, 10, 64, 3);
+  ctx.fillStyle = DAYLIGHT.fenceWood;
+  roundRect(ctx, x, groundY - 58, 80, 12, 5);
+  roundRect(ctx, x, groundY - 32, 80, 12, 5);
+}
+
+export function drawOven(ctx, x, groundY, time) {
+  // A squat black oven with a glowing mouth and a flickering fire.
+  const flick = Math.sin(time * 9) * 3;
+  ctx.fillStyle = DAYLIGHT.ovenBody;
+  roundRect(ctx, x, groundY - 70, 110, 70, 10);
+  ctx.fillStyle = DAYLIGHT.ovenGlow;
+  ellipse(ctx, x + 55, groundY - 30, 34, 24);
+  ctx.fillStyle = DAYLIGHT.ovenFire;
+  ctx.beginPath();
+  ctx.moveTo(x + 32, groundY - 8);
+  ctx.quadraticCurveTo(x + 42, groundY - 44 - flick, x + 55, groundY - 26);
+  ctx.quadraticCurveTo(x + 68, groundY - 44 - flick, x + 78, groundY - 8);
+  ctx.closePath();
+  ctx.fill();
+  // "HOT!" label above the oven.
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('HOT!', x + 55, groundY - 82);
+}
+
+export function drawKnife(ctx, x, groundY, phase) {
+  // A carving knife swinging on its handle, blade glinting.
+  const swing = Math.sin(phase) * 0.45;
+  ctx.save();
+  ctx.translate(x, groundY - 130);
+  ctx.rotate(swing);
+  ctx.fillStyle = DAYLIGHT.knifeHandle;
+  roundRect(ctx, -8, -58, 16, 52, 7);
+  ctx.fillStyle = DAYLIGHT.knifeBlade;
+  ctx.beginPath();
+  ctx.moveTo(-11, -58);
+  ctx.lineTo(11, -58);
+  ctx.lineTo(4, -148);
+  ctx.quadraticCurveTo(0, -160, -6, -148);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = DAYLIGHT.knifeEdge;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-9, -62);
+  ctx.lineTo(-4, -142);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawCorn(ctx, x, y) {
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(s, s);
-  ctx.beginPath();
-  ctx.moveTo(0, 10);
-  ctx.bezierCurveTo(-14, -2, -10, -14, 0, -6);
-  ctx.bezierCurveTo(10, -14, 14, -2, 0, 10);
-  ctx.closePath();
-  if (full) {
-    ctx.fillStyle = '#e23b2e';
-    ctx.fill();
-  } else {
-    ctx.strokeStyle = 'rgba(28,43,18,0.45)';
-    ctx.lineWidth = 2;
+  ctx.rotate(-0.35);
+  ctx.fillStyle = DAYLIGHT.cornYellow;
+  ellipse(ctx, 0, 0, 11, 20);
+  ctx.strokeStyle = '#e8a800';
+  ctx.lineWidth = 2;
+  for (let i = -1; i <= 1; i += 1) {
+    ctx.beginPath();
+    ctx.moveTo(-7, i * 10);
+    ctx.lineTo(7, i * 10);
     ctx.stroke();
   }
+  ctx.fillStyle = DAYLIGHT.cornGreen;
+  ctx.beginPath();
+  ctx.moveTo(-10, 12);
+  ctx.lineTo(-20, 26);
+  ctx.lineTo(-2, 20);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(10, 12);
+  ctx.lineTo(20, 26);
+  ctx.lineTo(2, 20);
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 }
 
-/** The Forest Gate: two posts, a vine arch and a "FREEDOM" sign — the finish line. */
-export function drawForestGate(ctx, x, y, s, t) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(s, s);
-  const shimmer = 0.6 + 0.4 * Math.sin(t * 3);
-  ctx.fillStyle = '#6b4a26';
-  ctx.fillRect(-70, -190, 16, 190);
-  ctx.fillRect(54, -190, 16, 190);
-  ctx.strokeStyle = '#2e5d23';
-  ctx.lineWidth = 10;
+export function drawGravy(ctx, x, groundY) {
+  ctx.fillStyle = DAYLIGHT.gravyBoat;
   ctx.beginPath();
-  ctx.arc(0, -190, 62, Math.PI, 0);
-  ctx.stroke();
-  ctx.fillStyle = '#3f7a2e';
-  for (let i = 0; i < 5; i += 1) {
-    ellipse(ctx, -56 + i * 28, -196 - Math.sin(i * 1.3) * 8, 12, 8);
-  }
-  ctx.fillStyle = `rgba(255,240,180,${0.5 + 0.5 * shimmer})`;
-  ctx.beginPath();
-  ctx.ellipse(0, -95, 52, 90, 0, 0, Math.PI * 2);
+  ctx.moveTo(x - 22, groundY - 26);
+  ctx.quadraticCurveTo(x, groundY - 6, x + 22, groundY - 26);
+  ctx.lineTo(x + 14, groundY - 40);
+  ctx.lineTo(x - 14, groundY - 40);
+  ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = '#3a2a12';
-  ctx.fillRect(-58, -150, 116, 30);
-  ctx.fillStyle = '#ffe9b8';
-  ctx.font = 'bold 16px system-ui, sans-serif';
+  ctx.fillStyle = DAYLIGHT.gravy;
+  ellipse(ctx, x, groundY - 32, 13, 5);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 13px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('FREEDOM', 0, -129);
+  ctx.fillText('GRAVY', x, groundY - 48);
+}
+
+// -- scenery -----------------------------------------------------------------
+export function drawBarn(ctx, x, groundY, scale) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = DAYLIGHT.barn;
+  ctx.fillRect(-90, -150, 180, 150);
+  ctx.fillStyle = DAYLIGHT.barnRoof;
+  ctx.beginPath();
+  ctx.moveTo(-104, -148);
+  ctx.lineTo(0, -208);
+  ctx.lineTo(104, -148);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = DAYLIGHT.barnTrim;
+  ctx.fillRect(-26, -84, 52, 84);
+  ctx.strokeStyle = DAYLIGHT.barnTrim;
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(0, -84);
+  ctx.lineTo(0, 0);
+  ctx.moveTo(-26, -42);
+  ctx.lineTo(26, -42);
+  ctx.stroke();
   ctx.restore();
+}
+
+export function drawPine(ctx, x, groundY, scale) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = DAYLIGHT.pineTrunk;
+  ctx.fillRect(-7, -34, 14, 34);
+  ctx.fillStyle = DAYLIGHT.pine;
+  for (let i = 0; i < 3; i += 1) {
+    const w = 62 - i * 14;
+    const y = -30 - i * 42;
+    ctx.beginPath();
+    ctx.moveTo(-w / 2, y);
+    ctx.lineTo(0, y - 52);
+    ctx.lineTo(w / 2, y);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// The Forest Gate: a wooden arch between two pines, the finish line.
+export function drawGate(ctx, x, groundY) {
+  drawPine(ctx, x - 120, groundY, 1.5);
+  drawPine(ctx, x + 120, groundY, 1.5);
+  ctx.fillStyle = DAYLIGHT.gateWood;
+  roundRect(ctx, x - 90, groundY - 260, 26, 260, 8);
+  roundRect(ctx, x + 64, groundY - 260, 26, 260, 8);
+  roundRect(ctx, x - 104, groundY - 286, 208, 30, 10);
+  ctx.fillStyle = DAYLIGHT.gateLeaf;
+  ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('FOREST GATE', x, groundY - 296);
+}
+
+// Sky furniture: sun, drifting clouds, rolling hills.
+export function drawSky(ctx, time) {
+  const grad = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  grad.addColorStop(0, DAYLIGHT.skyTop);
+  grad.addColorStop(1, DAYLIGHT.skyBottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, VIEW_W, GROUND_Y);
+  ctx.fillStyle = DAYLIGHT.sunCore;
+  ellipse(ctx, 1120, 96, 52, 52);
+  ctx.fillStyle = DAYLIGHT.sun;
+  ellipse(ctx, 1120, 96, 40, 40);
+  ctx.fillStyle = DAYLIGHT.cloud;
+  const drift = (time * 12) % (VIEW_W + 320);
+  for (const [cx, cy, s] of [[220, 90, 1], [640, 150, 0.8], [1020, 70, 1.1]]) {
+    const x = ((cx - drift + VIEW_W + 320) % (VIEW_W + 320)) - 160;
+    ellipse(ctx, x, cy, 52 * s, 20 * s);
+    ellipse(ctx, x + 34 * s, cy + 6, 40 * s, 16 * s);
+    ellipse(ctx, x - 36 * s, cy + 8, 36 * s, 14 * s);
+  }
+  ctx.fillStyle = DAYLIGHT.hillFar;
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND_Y - 60);
+  ctx.quadraticCurveTo(320, GROUND_Y - 150, 640, GROUND_Y - 70);
+  ctx.quadraticCurveTo(960, GROUND_Y - 140, VIEW_W, GROUND_Y - 60);
+  ctx.lineTo(VIEW_W, GROUND_Y);
+  ctx.lineTo(0, GROUND_Y);
+  ctx.closePath();
+  ctx.fill();
 }

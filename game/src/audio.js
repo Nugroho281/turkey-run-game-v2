@@ -1,95 +1,95 @@
-// Synthesised WebAudio sound: no audio files, no network. A gobble, a knife
-// whoosh, an oven sizzle, a corn pop, a shield chime, a caught sting and an
-// escaped fanfare — all oscillators and noise through one master gain.
-export function createAudio() {
+// Synthesised sound for DINNER BELL DASH: no audio files, no network,
+// just a WebAudio oscillator shaped into the game's little noises. The
+// board stays silent until the first user gesture creates its context,
+// and every call is guarded so a browser without audio never breaks play.
+export function createSoundboard() {
   let ctx = null;
-  let master = null;
   let muted = false;
+  let gobbleStep = 0;
 
   function ensure() {
-    if (ctx) return true;
+    if (ctx) return ctx;
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return false;
-      ctx = new AC();
-      master = ctx.createGain();
-      master.gain.value = 0.35;
-      master.connect(ctx.destination);
-      return true;
+      const Ctor = window.AudioContext ?? window.webkitAudioContext;
+      if (!Ctor) return null;
+      ctx = new Ctor();
     } catch {
-      return false;
+      ctx = null;
+    }
+    return ctx;
+  }
+
+  // One shaped tone: a quick attack, an exponential fall, then silence.
+  function tone(freq, dur, type, gain, slideTo = 0) {
+    if (muted) return;
+    const ac = ensure();
+    if (!ac) return;
+    try {
+      if (ac.state === 'suspended') void ac.resume();
+      const osc = ac.createOscillator();
+      const amp = ac.createGain();
+      const now = ac.currentTime;
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideTo > 0) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
+      amp.gain.setValueAtTime(gain, now);
+      amp.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(amp);
+      amp.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    } catch {
+      // A tone that cannot play is not worth crashing the game over.
     }
   }
 
-  function tone(freq, dur, type, vol, slideTo) {
-    if (!ensure() || muted) return;
-    const t0 = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t0 + dur);
-    gain.gain.setValueAtTime(vol, t0);
-    gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-    osc.connect(gain);
-    gain.connect(master);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.02);
+  function setMuted(value) {
+    muted = Boolean(value);
+    return muted;
   }
 
-  function noise(dur, vol, filterFreq) {
-    if (!ensure() || muted) return;
-    const t0 = ctx.currentTime;
-    const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
-    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = filterFreq;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(vol, t0);
-    gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(master);
-    src.start(t0);
+  function isMuted() {
+    return muted;
   }
 
   return {
-    unlock() { ensure(); if (ctx && ctx.state === 'suspended') ctx.resume(); },
-    toggleMute() { muted = !muted; return muted; },
-    isMuted() { return muted; },
-    gobble() {
-      // Three quick low clucks, the turkey's war cry.
-      tone(320, 0.09, 'square', 0.16, 180);
-      setTimeout(() => tone(300, 0.09, 'square', 0.16, 170), 90);
-      setTimeout(() => tone(340, 0.12, 'square', 0.18, 190), 180);
+    setMuted,
+    isMuted,
+    // A short rising chirp for a hop.
+    hop() {
+      tone(280, 0.16, 'sine', 0.16, 620);
     },
-    corn() { tone(880, 0.08, 'sine', 0.2, 1320); },
-    shield() { tone(523, 0.16, 'sine', 0.2); setTimeout(() => tone(784, 0.22, 'sine', 0.2), 110); },
-    whoosh() { noise(0.22, 0.25, 1800); },
-    sizzle() { noise(0.4, 0.18, 3200); },
-    hit() { tone(220, 0.25, 'sawtooth', 0.25, 70); noise(0.2, 0.2, 500); },
-    caught() {
-      tone(392, 0.3, 'sawtooth', 0.22, 370);
-      setTimeout(() => tone(311, 0.3, 'sawtooth', 0.22, 290), 280);
-      setTimeout(() => tone(233, 0.7, 'sawtooth', 0.24, 110), 560);
+    // A bright two-note peck for a corn cob.
+    corn() {
+      tone(880, 0.07, 'triangle', 0.14);
+      setTimeout(() => tone(1320, 0.09, 'triangle', 0.12), 55);
     },
-    escaped() {
-      const notes = [523, 659, 784, 1047];
-      notes.forEach((n, i) => setTimeout(() => tone(n, 0.28, 'triangle', 0.22), i * 130));
+    // A low thud for taking a hit.
+    thud() {
+      tone(140, 0.22, 'sawtooth', 0.2, 55);
     },
-    jump() { tone(300, 0.14, 'sine', 0.18, 620); },
+    // The GOBBLE BURST: three descending gobbles, one per call.
     burst() {
-      // GOBBLE BURST: a rising gobble + a whoosh, the turkey's war cry.
-      tone(280, 0.08, 'square', 0.16, 200);
-      setTimeout(() => tone(360, 0.08, 'square', 0.18, 240), 70);
-      setTimeout(() => tone(480, 0.14, 'square', 0.2, 320), 140);
-      noise(0.3, 0.22, 1200);
+      const notes = [520, 420, 330];
+      const freq = notes[gobbleStep % notes.length];
+      gobbleStep += 1;
+      tone(freq, 0.12, 'square', 0.1, freq * 0.6);
     },
-    step() { noise(0.05, 0.06, 300); },
+    // A rising arpeggio for escaping to the Forest Gate.
+    win() {
+      [523, 659, 784, 1047].forEach((freq, i) => {
+        setTimeout(() => tone(freq, 0.18, 'triangle', 0.14), i * 95);
+      });
+    },
+    // A falling line for getting caught.
+    lose() {
+      [392, 330, 262, 196].forEach((freq, i) => {
+        setTimeout(() => tone(freq, 0.2, 'sawtooth', 0.1), i * 110);
+      });
+    },
+    // A soft click for starting and restarting.
+    click() {
+      tone(660, 0.06, 'sine', 0.1);
+    },
   };
 }
